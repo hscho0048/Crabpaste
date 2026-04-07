@@ -11,7 +11,13 @@ use crate::util::{
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc::Sender as StdSender};
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+
+#[derive(Debug, Clone)]
+pub struct ClipboardNotification {
+    pub from_device_name: String,
+    pub is_image: bool,
+}
 
 #[derive(Debug, Clone)]
 struct ActivePairCode {
@@ -36,6 +42,7 @@ struct InnerState {
     connecting: Mutex<HashSet<String>>,
     recent_message_ids: Mutex<HashMap<String, u64>>,
     clipboard_tx: StdSender<ClipboardCommand>,
+    clip_notify_tx: broadcast::Sender<ClipboardNotification>,
 }
 
 #[derive(Clone)]
@@ -51,6 +58,7 @@ struct TargetEndpoint {
 
 impl AppRuntime {
     pub fn new(paths: AppPaths, persisted: PersistedState, clipboard: ClipboardWorkerHandle) -> Self {
+        let (clip_notify_tx, _) = broadcast::channel(16);
         Self {
             inner: Arc::new(InnerState {
                 paths,
@@ -61,8 +69,13 @@ impl AppRuntime {
                 connecting: Mutex::new(HashSet::new()),
                 recent_message_ids: Mutex::new(HashMap::new()),
                 clipboard_tx: clipboard.apply_tx,
+                clip_notify_tx,
             }),
         }
+    }
+
+    pub fn subscribe_clipboard_events(&self) -> broadcast::Receiver<ClipboardNotification> {
+        self.inner.clip_notify_tx.subscribe()
     }
 
     pub async fn local_id(&self) -> String {
@@ -480,9 +493,28 @@ impl AppRuntime {
             })
             .map_err(|_| anyhow!("clipboard worker is not running"))?;
 
+        let from_device_name = self.peer_name_for_id(&message.origin_device_id).await;
+        let is_image = matches!(message.item, ClipItem::ImagePng { .. });
+        let _ = self.inner.clip_notify_tx.send(ClipboardNotification {
+            from_device_name,
+            is_image,
+        });
+
         self.broadcast(WsEnvelope::Clipboard { message }, Some(source_peer_id))
             .await;
         Ok(())
+    }
+
+    async fn peer_name_for_id(&self, device_id: &str) -> String {
+        self.inner
+            .persisted
+            .read()
+            .await
+            .trusted_peers
+            .iter()
+            .find(|p| p.device_id == device_id)
+            .map(|p| p.device_name.clone())
+            .unwrap_or_else(|| device_id.to_string())
     }
 
     async fn remember_message_id(&self, message_id: &str) -> bool {

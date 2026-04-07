@@ -341,4 +341,22 @@ impl Lang {
             Lang::En => "No messages yet.",
         }
     }
+
+    pub fn notif_title(&self) -> &'static str {
+        "Crabpaste"
+    }
+
+    pub fn notif_text_received(&self, from: &str) -> String {
+        match self {
+            Lang::Ko => format!("{from} 에서 텍스트가 복사되었습니다"),
+            Lang::En => format!("Text copied from {from}"),
+        }
+    }
+
+    pub fn notif_image_received(&self, from: &str) -> String {
+        match self {
+            Lang::Ko => format!("{from} 에서 이미지가 복사되었습니다"),
+            Lang::En => format!("Image copied from {from}"),
+        }
+    }
 }

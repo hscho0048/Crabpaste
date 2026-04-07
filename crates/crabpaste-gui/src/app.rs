@@ -1,6 +1,7 @@
 use crate::lang::Lang;
 use crate::tray::TrayHandle;
 use anyhow::Result;
+use crabpaste_core::ClipboardNotification;
 use crabpaste_core::types::{
     DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, PairCodeResponse, TrustedPeer,
 };
@@ -83,6 +84,8 @@ impl CrabpasteGuiApp {
             events_tx.clone(),
             cc.egui_ctx.clone(),
         );
+
+        spawn_notification_listener(handle.clone(), runtime.subscribe_clipboard_events(), lang);
 
         let mut logs = VecDeque::new();
         logs.push_back(lang.gui_started().to_string());
@@ -506,6 +509,35 @@ fn spawn_snapshot_once(
         let snapshot = collect_snapshot(runtime).await;
         let _ = tx.send(AppEvent::Snapshot(snapshot));
         ctx.request_repaint();
+    });
+}
+
+fn spawn_notification_listener(
+    handle: Handle,
+    mut rx: tokio::sync::broadcast::Receiver<ClipboardNotification>,
+    lang: Lang,
+) {
+    handle.spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    let body = if event.is_image {
+                        lang.notif_image_received(&event.from_device_name)
+                    } else {
+                        lang.notif_text_received(&event.from_device_name)
+                    };
+                    let title = lang.notif_title().to_string();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = notify_rust::Notification::new()
+                            .summary(&title)
+                            .body(&body)
+                            .show();
+                    });
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
     });
 }
 
