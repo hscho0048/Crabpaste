@@ -1,0 +1,27 @@
+[package]
+name = "clipmesh-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tray GUI for ClipMesh"
+
+[[bin]]
+name = "clipmesh"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+eframe.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tray.workspace = true
+clipmesh-core = { path = "../clipmesh-core" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-menu = "0.1.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-menu = { version = "0.1.2", features = ["gtk"] }

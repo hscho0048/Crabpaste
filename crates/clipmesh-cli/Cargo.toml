@@ -1,0 +1,21 @@
+[package]
+name = "clipmesh-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "CLI controller for ClipMesh"
+
+[[bin]]
+name = "clipmeshctl"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clipmesh-core = { path = "../clipmesh-core" }

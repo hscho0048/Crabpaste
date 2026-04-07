@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>clipmesh third-party licenses</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem auto; max-width: 980px; line-height: 1.5; }
+    code { white-space: pre-wrap; }
+    .license-text { white-space: pre-wrap; border: 1px solid #ddd; padding: 1rem; margin: 1rem 0 2rem; }
+  </style>
+</head>
+<body>
+  <h1>Third-Party Licenses</h1>
+  <p>This file is generated for clipmesh releases.</p>
+
+  <h2>Overview</h2>
+  <ul>
+  {{#each overview}}
+    <li>{{name}} ({{count}})</li>
+  {{/each}}
+  </ul>
+
+  <h2>Crates</h2>
+  <ul>
+  {{#each crates}}
+    <li><strong>{{package.name}}</strong> {{package.version}} — {{license}}</li>
+  {{/each}}
+  </ul>
+
+  <h2>License Texts</h2>
+  {{#each licenses}}
+    <h3>{{name}}</h3>
+    <div class="license-text">{{text}}</div>
+  {{/each}}
+</body>
+</html>

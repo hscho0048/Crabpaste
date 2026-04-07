@@ -1,0 +1,68 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="ClipMesh"
+      Manufacturer="ClipMesh"
+      Version="$(var.Version)"
+      UpgradeCode="5C628E79-533D-4970-923A-74B1B1F9A632"
+      Language="1033"
+      Scope="perMachine">
+    <SummaryInformation Description="ClipMesh LAN clipboard sharing app" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ClipMesh is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ClipMesh" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="ClipMesh" />
+    </StandardDirectory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="cmpClipmeshGuiExe" Guid="*">
+        <File Id="filClipmeshGuiExe" Source="$(var.GuiTargetPath)" KeyPath="yes" />
+      </Component>
+      <Component Id="cmpClipmeshCliExe" Guid="*">
+        <File Id="filClipmeshCliExe" Source="$(var.CliTargetPath)" KeyPath="yes" />
+      </Component>
+      <Component Id="cmpReadme" Guid="*">
+        <File Id="filReadme" Source="$(var.ProjectRoot)\README.md" KeyPath="yes" />
+      </Component>
+      <Component Id="cmpLicense" Guid="*">
+        <File Id="filLicense" Source="$(var.ProjectRoot)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="cmpLegalMd" Guid="*">
+        <File Id="filLegalMd" Source="$(var.ProjectRoot)\LEGAL.md" KeyPath="yes" />
+      </Component>
+      <Component Id="cmpPrivacyMd" Guid="*">
+        <File Id="filPrivacyMd" Source="$(var.ProjectRoot)\PRIVACY.md" KeyPath="yes" />
+      </Component>
+      <Component Id="cmpThirdPartyLicenses" Guid="*">
+        <File Id="filThirdPartyLicenses" Source="$(var.ThirdPartyLicensePath)" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProgramMenuDir">
+      <Component Id="cmpProgramMenuShortcut" Guid="*">
+        <Shortcut
+            Id="scClipmesh"
+            Name="ClipMesh"
+            Target="[INSTALLFOLDER]clipmesh.exe"
+            WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\ClipMesh" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="ClipMesh" Level="1">
+      <ComponentRef Id="cmpClipmeshGuiExe" />
+      <ComponentRef Id="cmpClipmeshCliExe" />
+      <ComponentRef Id="cmpReadme" />
+      <ComponentRef Id="cmpLicense" />
+      <ComponentRef Id="cmpLegalMd" />
+      <ComponentRef Id="cmpPrivacyMd" />
+      <ComponentRef Id="cmpThirdPartyLicenses" />
+      <ComponentRef Id="cmpProgramMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

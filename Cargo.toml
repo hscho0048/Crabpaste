@@ -1,0 +1,50 @@
+[workspace]
+members = [
+  "crates/clipmesh-core",
+  "crates/clipmesh-cli",
+  "crates/clipmesh-gui",
+]
+default-members = [
+  "crates/clipmesh-cli",
+  "crates/clipmesh-gui",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.78"
+license = "MIT"
+authors = ["clipmesh contributors"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+arboard = { version = "3.6", default-features = true }
+axum = { version = "0.8", features = ["json", "ws"] }
+base64 = "0.22"
+blake3 = "1.5"
+clap = { version = "4.5", features = ["derive"] }
+crossbeam-channel = "0.5"
+directories = "6.0"
+eframe = { version = "0.31", default-features = true }
+futures-util = "0.3"
+hostname = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+local-ip-address = "0.6"
+mdns-sd = "0.19"
+rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time"] }
+tokio-tungstenite = "0.29"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tray = "0.1.2"
+urlencoding = "2.1"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

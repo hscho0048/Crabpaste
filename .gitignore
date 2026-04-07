@@ -1,0 +1,26 @@
+# Rust
+/target
+Cargo.lock
+
+# Build output
+dist/
+packaging/wix/bin/
+packaging/wix/obj/
+
+# Generated files
+THIRD_PARTY_LICENSES.generated.md
+THIRD_PARTY_NOTICES.generated.md
+
+# Editor
+.idea/
+.vscode/
+.claude/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env

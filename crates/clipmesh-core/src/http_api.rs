@@ -1,0 +1,123 @@
+use crate::agent::AppRuntime;
+use crate::types::{
+    GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse, PairRequest,
+    PairResponse, RemovePeerRequest,
+};
+use axum::extract::{Query, State, ws::WebSocketUpgrade};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ErrorBody>)>;
+
+#[derive(Debug, Deserialize)]
+struct WsQuery {
+    device_id: String,
+    token: String,
+}
+
+pub fn router(runtime: AppRuntime) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/info", get(info))
+        .route("/api/discovered", get(discovered))
+        .route("/api/peers", get(peers))
+        .route("/api/pair/code", post(pair_code))
+        .route("/api/pair/outbound", post(pair_outbound))
+        .route("/api/pair/request", post(pair_request))
+        .route("/api/peers/remove", post(remove_peer))
+        .route("/ws", any(ws_handler))
+        .with_state(runtime)
+}
+
+async fn health() -> Json<OperationStatus> {
+    Json(OperationStatus {
+        ok: true,
+        message: "clipmesh agent is healthy".to_string(),
+    })
+}
+
+async fn info(State(runtime): State<AppRuntime>) -> ApiResult<crate::types::LocalAgentInfo> {
+    Ok(Json(runtime.local_info().await))
+}
+
+async fn discovered(State(runtime): State<AppRuntime>) -> ApiResult<Vec<crate::types::DiscoveredPeer>> {
+    Ok(Json(runtime.discovered_list().await))
+}
+
+async fn peers(State(runtime): State<AppRuntime>) -> ApiResult<Vec<crate::types::TrustedPeer>> {
+    Ok(Json(runtime.trusted_peers().await))
+}
+
+async fn pair_code(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<GeneratePairCodeRequest>,
+) -> ApiResult<PairCodeResponse> {
+    Ok(Json(runtime.generate_pair_code(request).await))
+}
+
+async fn pair_outbound(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<OutboundPairRequest>,
+) -> ApiResult<PairResponse> {
+    runtime
+        .pair_outbound(request)
+        .await
+        .map(Json)
+        .map_err(internal_error)
+}
+
+async fn pair_request(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<PairRequest>,
+) -> ApiResult<PairResponse> {
+    runtime
+        .accept_pair_request(request)
+        .await
+        .map(Json)
+        .map_err(|err| api_error(StatusCode::UNAUTHORIZED, err.to_string()))
+}
+
+async fn remove_peer(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<RemovePeerRequest>,
+) -> ApiResult<OperationStatus> {
+    runtime
+        .remove_peer(&request.device_id)
+        .await
+        .map(Json)
+        .map_err(internal_error)
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Query(query): Query<WsQuery>,
+    State(runtime): State<AppRuntime>,
+) -> Response {
+    if let Err(err) = runtime.authorize_inbound(&query.device_id, &query.token).await {
+        return api_error(StatusCode::UNAUTHORIZED, err.to_string()).into_response();
+    }
+
+    let peer_id = query.device_id.clone();
+    ws.on_upgrade(move |socket| async move {
+        if let Err(err) = crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), socket).await {
+            tracing::warn!(peer = %peer_id, "websocket closed with error: {err}");
+        }
+    })
+    .into_response()
+}
+
+fn api_error(status: StatusCode, message: String) -> (StatusCode, Json<ErrorBody>) {
+    (status, Json(ErrorBody { error: message }))
+}
+
+fn internal_error(err: impl ToString) -> (StatusCode, Json<ErrorBody>) {
+    api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+}
