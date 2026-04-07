@@ -40,7 +40,7 @@ pub fn router(runtime: AppRuntime) -> Router {
 async fn health() -> Json<OperationStatus> {
     Json(OperationStatus {
         ok: true,
-        message: "clipmesh agent is healthy".to_string(),
+        message: "crabpaste agent is healthy".to_string(),
     })
 }
 

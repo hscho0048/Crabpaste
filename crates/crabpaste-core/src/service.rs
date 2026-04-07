@@ -162,7 +162,7 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
             })
             .await
         {
-            tracing::warn!("clipmesh http server stopped with error: {err}");
+            tracing::warn!("crabpaste http server stopped with error: {err}");
         }
     });
 

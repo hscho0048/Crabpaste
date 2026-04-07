@@ -1,13 +1,13 @@
 [package]
-name = "clipmesh-core"
+name = "crabpaste-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Core LAN clipboard runtime for ClipMesh"
+description = "Core LAN clipboard runtime for Crabpaste"
 
 [lib]
-name = "clipmesh_core"
+name = "crabpaste_core"
 path = "src/lib.rs"
 
 [dependencies]

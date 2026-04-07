@@ -3,7 +3,7 @@
     <OutputType>Package</OutputType>
     <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <Version Condition="'$(Version)' == ''">0.2.0</Version>
-    <OutputName Condition="'$(OutputName)' == ''">clipmesh-$(Version)-$(Platform)</OutputName>
+    <OutputName Condition="'$(OutputName)' == ''">crabpaste-$(Version)-$(Platform)</OutputName>
     <ThirdPartyLicensePath Condition="'$(ThirdPartyLicensePath)' == ''">$(MSBuildProjectDirectory)\..\..\THIRD_PARTY_LICENSES.md</ThirdPartyLicensePath>
     <DefineConstants>
       Version=$(Version);

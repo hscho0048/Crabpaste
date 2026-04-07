@@ -15,15 +15,15 @@ switch ($Target) {
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$GuiBinary = Join-Path $Root ("target/{0}/release/clipmesh.exe" -f $Target)
-$CliBinary = Join-Path $Root ("target/{0}/release/clipmeshctl.exe" -f $Target)
+$GuiBinary = Join-Path $Root ("target/{0}/release/crabpaste.exe" -f $Target)
+$CliBinary = Join-Path $Root ("target/{0}/release/crabpastectl.exe" -f $Target)
 
 if (-not (Test-Path $GuiBinary) -or -not (Test-Path $CliBinary)) {
-    throw "Binaries not found under target/$Target/release.`nRun: cargo build --release -p clipmesh-gui -p clipmesh-cli --target $Target"
+    throw "Binaries not found under target/$Target/release.`nRun: cargo build --release -p crabpaste-gui -p crabpaste-cli --target $Target"
 }
 
-$Stage = Join-Path $Root ("{0}/stage/clipmesh-{1}-{2}-portable" -f $OutDir, $Version, $Arch)
-$ZipPath = Join-Path $Root ("{0}/clipmesh-{1}-{2}-portable.zip" -f $OutDir, $Version, $Arch)
+$Stage = Join-Path $Root ("{0}/stage/crabpaste-{1}-{2}-portable" -f $OutDir, $Version, $Arch)
+$ZipPath = Join-Path $Root ("{0}/crabpaste-{1}-{2}-portable.zip" -f $OutDir, $Version, $Arch)
 $GeneratedLicenses = Join-Path $Root "THIRD_PARTY_LICENSES.generated.md"
 $FallbackLicenses = Join-Path $Root "THIRD_PARTY_LICENSES.md"
 $LicenseSource = if (Test-Path $GeneratedLicenses) { $GeneratedLicenses } else { $FallbackLicenses }
@@ -34,8 +34,8 @@ if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Root $OutDir) | Out-Null
 
-Copy-Item $GuiBinary (Join-Path $Stage "clipmesh.exe")
-Copy-Item $CliBinary (Join-Path $Stage "clipmeshctl.exe")
+Copy-Item $GuiBinary (Join-Path $Stage "crabpaste.exe")
+Copy-Item $CliBinary (Join-Path $Stage "crabpastectl.exe")
 Copy-Item (Join-Path $Root "README.md") (Join-Path $Stage "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE")
 Copy-Item (Join-Path $Root "LEGAL.md") (Join-Path $Stage "LEGAL.md")

@@ -1,13 +1,13 @@
 # PRIVACY.md
 
-이 문서는 `clipmesh`의 기본 배포 형태를 전제로 한 **프라이버시 고지 초안**입니다.  
+이 문서는 `crabpaste`의 기본 배포 형태를 전제로 한 **프라이버시 고지 초안**입니다.  
 실제 공개 배포 시에는 프로젝트 운영 주체명, 연락처, 텔레메트리 여부, 기업 기능 여부에 맞게 수정하세요.
 
 ---
 
 ## 1. 개요
 
-`clipmesh`는 같은 로컬 네트워크(LAN) 안의 사용자가 자신의 기기들 사이에서 클립보드 내용을 공유할 수 있게 하는 소프트웨어입니다.
+`crabpaste`는 같은 로컬 네트워크(LAN) 안의 사용자가 자신의 기기들 사이에서 클립보드 내용을 공유할 수 있게 하는 소프트웨어입니다.
 
 기본 동작 범위:
 - 같은 LAN에서 기기 자동 발견
@@ -19,7 +19,7 @@
 
 ## 2. 기본 데이터 흐름
 
-기본 설정에서 `clipmesh`는 다음 방식으로 동작합니다.
+기본 설정에서 `crabpaste`는 다음 방식으로 동작합니다.
 
 - 클립보드 내용은 **페어링된 기기 사이**에서만 전송됩니다.
 - 전송 경로는 기본적으로 **같은 로컬 네트워크 내부**입니다.
@@ -142,7 +142,7 @@
 
 아래는 프로젝트 페이지나 앱 첫 실행에 넣을 수 있는 예시 문구입니다.
 
-> clipmesh is a local-network clipboard sharing tool. By default, clipboard contents are exchanged only between devices you explicitly pair on your local network. The project does not provide a cloud relay or central storage by default. Clipboard contents may include personal or sensitive data, so you should only pair trusted devices and use the software in trusted network environments.
+> crabpaste is a local-network clipboard sharing tool. By default, clipboard contents are exchanged only between devices you explicitly pair on your local network. The project does not provide a cloud relay or central storage by default. Clipboard contents may include personal or sensitive data, so you should only pair trusted devices and use the software in trusted network environments.
 
 ---
 

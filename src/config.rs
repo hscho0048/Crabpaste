@@ -32,7 +32,7 @@ pub struct AppPaths {
 }
 
 pub fn app_paths() -> Result<AppPaths> {
-    let dirs = ProjectDirs::from("io", "clipmesh", "clipmesh")
+    let dirs = ProjectDirs::from("io", "crabpaste", "crabpaste")
         .context("could not determine platform config directory")?;
     let root = dirs.config_dir().to_path_buf();
     let state_file = root.join("state.json");
@@ -74,7 +74,7 @@ pub fn default_state() -> PersistedState {
         .ok()
         .and_then(|v| v.into_string().ok())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("clipmesh-{}", &Uuid::new_v4().to_string()[..8]));
+        .unwrap_or_else(|| format!("crabpaste-{}", &Uuid::new_v4().to_string()[..8]));
 
     let cleaned = sanitize_dns_label(&hostname);
     let now = now_epoch_s();

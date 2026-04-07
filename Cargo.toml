@@ -1,12 +1,12 @@
 [workspace]
 members = [
-  "crates/clipmesh-core",
-  "crates/clipmesh-cli",
-  "crates/clipmesh-gui",
+  "crates/crabpaste-core",
+  "crates/crabpaste-cli",
+  "crates/crabpaste-gui",
 ]
 default-members = [
-  "crates/clipmesh-cli",
-  "crates/clipmesh-gui",
+  "crates/crabpaste-cli",
+  "crates/crabpaste-gui",
 ]
 resolver = "2"
 
@@ -15,7 +15,7 @@ version = "0.2.0"
 edition = "2021"
 rust-version = "1.78"
 license = "MIT"
-authors = ["clipmesh contributors"]
+authors = ["crabpaste contributors"]
 
 [workspace.dependencies]
 anyhow = "1.0"

@@ -35,7 +35,7 @@ pub fn sanitize_dns_label(input: &str) -> String {
         .collect::<String>();
     let trimmed = sanitized.trim_matches('-');
     if trimmed.is_empty() {
-        "clipmesh".to_string()
+        "crabpaste".to_string()
     } else {
         trimmed.chars().take(63).collect()
     }

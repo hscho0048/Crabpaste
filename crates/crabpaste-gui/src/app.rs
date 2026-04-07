@@ -1,11 +1,11 @@
 use crate::lang::Lang;
 use crate::tray::TrayHandle;
 use anyhow::Result;
-use clipmesh_core::types::{
+use crabpaste_core::types::{
     DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, PairCodeResponse, TrustedPeer,
 };
-use clipmesh_core::util::now_epoch_s;
-use clipmesh_core::{AppRuntime, RunningAgent};
+use crabpaste_core::util::now_epoch_s;
+use crabpaste_core::{AppRuntime, RunningAgent};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use std::collections::VecDeque;
@@ -28,7 +28,7 @@ enum AppEvent {
     Status(String),
 }
 
-pub struct ClipMeshGuiApp {
+pub struct CrabpasteGuiApp {
     _runtime_guard: Arc<Runtime>,
     _agent: RunningAgent,
     _tray: Option<TrayHandle>,
@@ -63,7 +63,7 @@ fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-impl ClipMeshGuiApp {
+impl CrabpasteGuiApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         runtime_guard: Arc<Runtime>,
@@ -299,7 +299,7 @@ impl ClipMeshGuiApp {
                         let lang = self.lang;
                         self.spawn_result_action(ctx, async move {
                             let response = runtime
-                                .pair_outbound(clipmesh_core::types::OutboundPairRequest {
+                                .pair_outbound(crabpaste_core::types::OutboundPairRequest {
                                     target,
                                     code,
                                 })
@@ -438,7 +438,7 @@ impl ClipMeshGuiApp {
     }
 }
 
-impl eframe::App for ClipMeshGuiApp {
+impl eframe::App for CrabpasteGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(500));
         self.drain_events();
@@ -473,7 +473,7 @@ impl eframe::App for ClipMeshGuiApp {
     }
 }
 
-impl Drop for ClipMeshGuiApp {
+impl Drop for CrabpasteGuiApp {
     fn drop(&mut self) {
         self.exit_requested.store(true, Ordering::SeqCst);
     }

@@ -15,8 +15,8 @@ impl Lang {
 
     pub fn gui_started(&self) -> &'static str {
         match self {
-            Lang::Ko => "ClipMesh GUI가 시작되었습니다.",
-            Lang::En => "ClipMesh GUI has started.",
+            Lang::Ko => "Crabpaste GUI가 시작되었습니다.",
+            Lang::En => "Crabpaste GUI has started.",
         }
     }
 

@@ -51,7 +51,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build workspace binaries
-        run: cargo build --release -p clipmesh-gui -p clipmesh-cli --target ${{ matrix.target }}
+        run: cargo build --release -p crabpaste-gui -p crabpaste-cli --target ${{ matrix.target }}
 
       - name: Install cargo-about
         run: cargo install --locked cargo-about
@@ -103,7 +103,7 @@ jobs:
 
       - name: Build workspace binaries
         shell: pwsh
-        run: cargo build --release -p clipmesh-gui -p clipmesh-cli --target ${{ matrix.target }}
+        run: cargo build --release -p crabpaste-gui -p crabpaste-cli --target ${{ matrix.target }}
 
       - name: Install cargo-about
         shell: pwsh

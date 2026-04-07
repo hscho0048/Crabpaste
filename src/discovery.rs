@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::net::IpAddr;
 
-const SERVICE_TYPE: &str = "_clipmesh._tcp.local.";
+const SERVICE_TYPE: &str = "_crabpaste._tcp.local.";
 
 pub struct DiscoveryHandle {
     _daemon: ServiceDaemon,

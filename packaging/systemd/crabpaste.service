@@ -1,11 +1,11 @@
 [Unit]
-Description=clipmesh LAN clipboard agent
+Description=crabpaste LAN clipboard agent
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/clipmeshctl run
+ExecStart=/usr/local/bin/crabpastectl run
 Restart=on-failure
 RestartSec=2
 

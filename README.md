@@ -1,12 +1,12 @@
-# ClipMesh
+# Crabpaste
 
 같은 LAN / 같은 Wi‑Fi 안에서 동작하는 Rust 기반 클립보드 공유 앱입니다.
 
 이번 구조는 아래처럼 나뉩니다.
 
-- `clipmesh-core`: 클립보드 감지, mDNS 발견, 페어링, WebSocket 동기화 엔진
-- `clipmesh-gui`: 시스템 트레이 + 설정 창
-- `clipmesh-cli`: 헤드리스 실행 / 자동화 / 디버깅용 보조 CLI (`clipmeshctl`)
+- `crabpaste-core`: 클립보드 감지, mDNS 발견, 페어링, WebSocket 동기화 엔진
+- `crabpaste-gui`: 시스템 트레이 + 설정 창
+- `crabpaste-cli`: 헤드리스 실행 / 자동화 / 디버깅용 보조 CLI (`crabpastectl`)
 
 구현 범위:
 
@@ -27,13 +27,13 @@ macOS 코드는 넣지 않았습니다.
 ## 저장소 구조
 
 ```text
-clipmesh/
+crabpaste/
 ├── crates/
-│   ├── clipmesh-core/
+│   ├── crabpaste-core/
 │   │   └── src/
-│   ├── clipmesh-cli/
+│   ├── crabpaste-cli/
 │   │   └── src/main.rs
-│   └── clipmesh-gui/
+│   └── crabpaste-gui/
 │       └── src/
 ├── packaging/
 │   ├── systemd/
@@ -50,15 +50,15 @@ clipmesh/
 
 ## 바이너리
 
-- `clipmesh`: 일반 사용자용 GUI + 트레이 앱
-- `clipmeshctl`: CLI 제어기 / 헤드리스 에이전트 실행기
+- `crabpaste`: 일반 사용자용 GUI + 트레이 앱
+- `crabpastectl`: CLI 제어기 / 헤드리스 에이전트 실행기
 
 ## 빠른 시작
 
 ### 1) GUI 실행
 
 ```bash
-cargo run -p clipmesh-gui --release
+cargo run -p crabpaste-gui --release
 ```
 
 실행하면:
@@ -72,9 +72,9 @@ cargo run -p clipmesh-gui --release
 다른 터미널에서:
 
 ```bash
-cargo run -p clipmesh-cli --release -- info
-cargo run -p clipmesh-cli --release -- devices
-cargo run -p clipmesh-cli --release -- peers
+cargo run -p crabpaste-cli --release -- info
+cargo run -p crabpaste-cli --release -- devices
+cargo run -p crabpaste-cli --release -- peers
 ```
 
 ### 3) GUI에서 페어링 코드 생성
@@ -84,7 +84,7 @@ cargo run -p clipmesh-cli --release -- peers
 또는 CLI로:
 
 ```bash
-cargo run -p clipmesh-cli --release -- pairing-code --ttl 300
+cargo run -p crabpaste-cli --release -- pairing-code --ttl 300
 ```
 
 ### 4) 다른 기기에서 페어링
@@ -97,14 +97,14 @@ GUI에서는:
 CLI에서는:
 
 ```bash
-cargo run -p clipmesh-cli --release -- pair <device-id|device-name|host:port> <6자리코드>
+cargo run -p crabpaste-cli --release -- pair <device-id|device-name|host:port> <6자리코드>
 ```
 
 예시:
 
 ```bash
-cargo run -p clipmesh-cli --release -- pair pc-1 483920
-cargo run -p clipmesh-cli --release -- pair 192.168.0.24:45811 483920
+cargo run -p crabpaste-cli --release -- pair pc-1 483920
+cargo run -p crabpaste-cli --release -- pair 192.168.0.24:45811 483920
 ```
 
 ### 5) 이미지 테스트
@@ -137,29 +137,29 @@ Linux:
 ### 헤드리스 실행
 
 ```bash
-clipmeshctl run [--bind 0.0.0.0] [--port 45811] [--name NAME] [--poll-ms 600] [--disable-images]
+crabpastectl run [--bind 0.0.0.0] [--port 45811] [--name NAME] [--poll-ms 600] [--disable-images]
 ```
 
 ### 로컬 에이전트 조회
 
 ```bash
-clipmeshctl info
-clipmeshctl devices
-clipmeshctl peers
+crabpastectl info
+crabpastectl devices
+crabpastectl peers
 ```
 
 ### 페어링
 
 ```bash
-clipmeshctl pairing-code --ttl 300
-clipmeshctl pair <target> <code>
-clipmeshctl unpair <device-id>
+crabpastectl pairing-code --ttl 300
+crabpastectl pair <target> <code>
+crabpastectl unpair <device-id>
 ```
 
 ### 다른 로컬 포트 제어
 
 ```bash
-clipmeshctl peers --local http://127.0.0.1:50001
+crabpastectl peers --local http://127.0.0.1:50001
 ```
 
 ## 빌드
@@ -175,8 +175,8 @@ cargo build --release
 ### 패키지별 빌드
 
 ```bash
-cargo build --release -p clipmesh-gui
-cargo build --release -p clipmesh-cli
+cargo build --release -p crabpaste-gui
+cargo build --release -p crabpaste-cli
 ```
 
 ### 크로스 타깃 빌드
@@ -187,10 +187,10 @@ rustup target add aarch64-pc-windows-msvc
 rustup target add x86_64-unknown-linux-gnu
 rustup target add aarch64-unknown-linux-gnu
 
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target x86_64-pc-windows-msvc
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-pc-windows-msvc
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target x86_64-unknown-linux-gnu
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-unknown-linux-gnu
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target x86_64-pc-windows-msvc
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target aarch64-pc-windows-msvc
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target x86_64-unknown-linux-gnu
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target aarch64-unknown-linux-gnu
 ```
 
 ## 설정 파일 위치
@@ -199,8 +199,8 @@ cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-unknown-l
 
 대략 아래 위치에 저장됩니다.
 
-- Linux: `~/.config/clipmesh/state.json`
-- Windows: `%APPDATA%\clipmesh\clipmesh\state.json`
+- Linux: `~/.config/crabpaste/state.json`
+- Windows: `%APPDATA%\crabpaste\crabpaste\state.json`
 
 저장 내용:
 - 로컬 device id
@@ -211,7 +211,7 @@ cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-unknown-l
 ## Linux 메모
 
 - 클립보드 데이터는 이를 마지막으로 소유한 프로세스가 계속 살아 있어야 유지되는 환경이 많습니다.
-- GUI가 아니라 백그라운드 상주가 필요하면 `clipmeshctl run` 과 systemd 예시를 사용할 수 있습니다.
+- GUI가 아니라 백그라운드 상주가 필요하면 `crabpastectl run` 과 systemd 예시를 사용할 수 있습니다.
 - Linux 트레이는 데스크톱 환경에 따라 동작 차이가 있을 수 있으므로, 초기 테스트는 X11 환경을 우선 권장합니다.
 
 ## 보안 모델

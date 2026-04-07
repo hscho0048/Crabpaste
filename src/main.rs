@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 #[derive(Parser, Debug)]
-#[command(name = "clipmesh", version, about = "LAN clipboard sharing agent for Windows/Linux")]
+#[command(name = "crabpaste", version, about = "LAN clipboard sharing agent for Windows/Linux")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -78,7 +78,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("clipmesh=info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("crabpaste=info")),
         )
         .with_target(false)
         .compact()
@@ -264,7 +264,7 @@ async fn run_agent(
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
 
-    println!("clipmesh running");
+    println!("crabpaste running");
     println!("  device_id   : {}", persisted.config.device_id);
     println!("  device_name : {}", persisted.config.device_name);
     println!("  listen      : {}", bind_addr);
@@ -306,7 +306,7 @@ where
         .get(url)
         .send()
         .await
-        .context("failed to reach local clipmesh agent")?;
+        .context("failed to reach local crabpaste agent")?;
 
     decode_response(response).await
 }
@@ -322,7 +322,7 @@ where
         .json(body)
         .send()
         .await
-        .context("failed to reach local clipmesh agent")?;
+        .context("failed to reach local crabpaste agent")?;
 
     decode_response(response).await
 }

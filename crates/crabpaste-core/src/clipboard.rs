@@ -34,13 +34,13 @@ pub fn start_worker(
     let (cmd_tx, cmd_rx) = mpsc::channel::<ClipboardCommand>();
 
     thread::Builder::new()
-        .name("clipmesh-clipboard".to_string())
+        .name("crabpaste-clipboard".to_string())
         .spawn(move || {
             let mut clipboard = loop {
                 match Clipboard::new() {
                     Ok(clipboard) => break clipboard,
                     Err(err) => {
-                        eprintln!("clipmesh: clipboard init failed: {err}");
+                        eprintln!("crabpaste: clipboard init failed: {err}");
                         thread::sleep(Duration::from_secs(1));
                     }
                 }
@@ -62,7 +62,7 @@ pub fn start_worker(
                                     last_seen = Some(fp);
                                 }
                                 Err(err) => {
-                                    eprintln!("clipmesh: failed to apply remote clipboard item: {err}");
+                                    eprintln!("crabpaste: failed to apply remote clipboard item: {err}");
                                 }
                             }
                         }

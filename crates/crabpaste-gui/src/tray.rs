@@ -1,7 +1,7 @@
 use crate::icon;
 use anyhow::{anyhow, Result};
-use clipmesh_core::types::GeneratePairCodeRequest;
-use clipmesh_core::AppRuntime;
+use crabpaste_core::types::GeneratePairCodeRequest;
+use crabpaste_core::AppRuntime;
 use crossbeam_channel::{bounded, unbounded, Sender};
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,11 +29,11 @@ impl TrayHandle {
         let (init_tx, init_rx) = bounded::<Result<()>>(1);
 
         let thread = thread::Builder::new()
-            .name("clipmesh-tray".to_string())
+            .name("crabpaste-tray".to_string())
             .spawn(move || {
                 let tray = match TrayIconBuilder::new()
                     .with_icon(icon)
-                    .with_tooltip("ClipMesh")
+                    .with_tooltip("Crabpaste")
                     .build()
                 {
                     Ok(tray) => {
@@ -67,7 +67,7 @@ impl TrayHandle {
                                 }
                                 MouseButton::Right => {
                                     let mut menu = PopupMenu::new();
-                                    menu.add(&TextEntry::of("open", "Open ClipMesh"));
+                                    menu.add(&TextEntry::of("open", "Open Crabpaste"));
                                     menu.add(&TextEntry::of("pair", "Generate Pairing Code"));
                                     menu.add(&TextEntry::of("quit", "Quit"));
 

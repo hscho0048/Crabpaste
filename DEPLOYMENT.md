@@ -1,36 +1,36 @@
 # DEPLOYMENT.md
 
-`clipmesh`를 GitHub 기준으로 배포하는 방법입니다.
+`crabpaste`를 GitHub 기준으로 배포하는 방법입니다.
 
 이 저장소는 **Rust workspace** 입니다.
 
-- `clipmesh-core`: 라이브러리
-- `clipmesh-gui`: 최종 사용자용 GUI + 트레이 앱 (`clipmesh`)
-- `clipmesh-cli`: 제어용 CLI (`clipmeshctl`)
+- `crabpaste-core`: 라이브러리
+- `crabpaste-gui`: 최종 사용자용 GUI + 트레이 앱 (`crabpaste`)
+- `crabpaste-cli`: 제어용 CLI (`crabpastectl`)
 
 배포 산출물:
 
-- Windows x64: `clipmesh-<version>-x64-portable.zip`
-- Windows ARM64: `clipmesh-<version>-arm64-portable.zip`
-- Windows x64: `clipmesh-<version>-x64.msi`
-- Windows ARM64: `clipmesh-<version>-arm64.msi`
-- Linux x64: `clipmesh-<version>-linux-x86_64.tar.gz`
-- Linux ARM64: `clipmesh-<version>-linux-aarch64.tar.gz`
+- Windows x64: `crabpaste-<version>-x64-portable.zip`
+- Windows ARM64: `crabpaste-<version>-arm64-portable.zip`
+- Windows x64: `crabpaste-<version>-x64.msi`
+- Windows ARM64: `crabpaste-<version>-arm64.msi`
+- Linux x64: `crabpaste-<version>-linux-x86_64.tar.gz`
+- Linux ARM64: `crabpaste-<version>-linux-aarch64.tar.gz`
 
 각 패키지에는 아래 두 바이너리가 같이 들어갑니다.
 
-- `clipmesh` — GUI / tray
-- `clipmeshctl` — CLI / headless helper
+- `crabpaste` — GUI / tray
+- `crabpastectl` — CLI / headless helper
 
 ## 1. 저장소 구조
 
 ```text
-clipmesh/
+crabpaste/
 ├── .github/workflows/
 ├── crates/
-│   ├── clipmesh-core/
-│   ├── clipmesh-cli/
-│   └── clipmesh-gui/
+│   ├── crabpaste-core/
+│   ├── crabpaste-cli/
+│   └── crabpaste-gui/
 ├── packaging/
 │   ├── systemd/
 │   └── wix/
@@ -69,8 +69,8 @@ git push origin v0.2.0
 rustup target add x86_64-unknown-linux-gnu
 rustup target add aarch64-unknown-linux-gnu
 
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target x86_64-unknown-linux-gnu
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-unknown-linux-gnu
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target x86_64-unknown-linux-gnu
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target aarch64-unknown-linux-gnu
 ```
 
 ### Windows
@@ -79,8 +79,8 @@ cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-unknown-l
 rustup target add x86_64-pc-windows-msvc
 rustup target add aarch64-pc-windows-msvc
 
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target x86_64-pc-windows-msvc
-cargo build --release -p clipmesh-gui -p clipmesh-cli --target aarch64-pc-windows-msvc
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target x86_64-pc-windows-msvc
+cargo build --release -p crabpaste-gui -p crabpaste-cli --target aarch64-pc-windows-msvc
 ```
 
 ## 4. Linux tar.gz 패키지
@@ -100,21 +100,21 @@ ARM64:
 생성 예시:
 
 ```text
-dist/clipmesh-0.2.0-linux-x86_64.tar.gz
-dist/clipmesh-0.2.0-linux-aarch64.tar.gz
+dist/crabpaste-0.2.0-linux-x86_64.tar.gz
+dist/crabpaste-0.2.0-linux-aarch64.tar.gz
 ```
 
 tar.gz 안에는 다음이 들어갑니다.
 
 ```text
-bin/clipmesh
-bin/clipmeshctl
+bin/crabpaste
+bin/crabpastectl
 README.md
 LICENSE
 LEGAL.md
 PRIVACY.md
 THIRD_PARTY_LICENSES.md
-packaging/systemd/clipmesh.service
+packaging/systemd/crabpaste.service
 ```
 
 ## 5. Windows portable ZIP
@@ -134,15 +134,15 @@ ARM64:
 생성 예시:
 
 ```text
-dist\clipmesh-0.2.0-x64-portable.zip
-dist\clipmesh-0.2.0-arm64-portable.zip
+dist\crabpaste-0.2.0-x64-portable.zip
+dist\crabpaste-0.2.0-arm64-portable.zip
 ```
 
 ZIP 안에는 다음이 들어갑니다.
 
 ```text
-clipmesh.exe
-clipmeshctl.exe
+crabpaste.exe
+crabpastectl.exe
 README.md
 LICENSE
 LEGAL.md
@@ -173,13 +173,13 @@ ARM64:
 생성 예시:
 
 ```text
-dist\clipmesh-0.2.0-x64.msi
-dist\clipmesh-0.2.0-arm64.msi
+dist\crabpaste-0.2.0-x64.msi
+dist\crabpaste-0.2.0-arm64.msi
 ```
 
 MSI 기본 동작:
-- `clipmesh.exe` 설치
-- `clipmeshctl.exe` 설치
+- `crabpaste.exe` 설치
+- `crabpastectl.exe` 설치
 - Start Menu shortcut 생성
 - README / LICENSE / PRIVACY / LEGAL / third-party licenses 포함
 
@@ -188,12 +188,12 @@ MSI 기본 동작:
 GUI가 아닌 상주 실행이 필요하면:
 
 ```bash
-sudo cp packaging/systemd/clipmesh.service /etc/systemd/system/clipmesh.service
+sudo cp packaging/systemd/crabpaste.service /etc/systemd/system/crabpaste.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now clipmesh.service
+sudo systemctl enable --now crabpaste.service
 ```
 
-현재 서비스 예시는 `clipmeshctl run` 을 사용합니다.
+현재 서비스 예시는 `crabpastectl run` 을 사용합니다.
 
 ## 8. GitHub Actions
 

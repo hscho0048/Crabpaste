@@ -1,16 +1,16 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use clipmesh_core::config::load_or_create_state;
-use clipmesh_core::types::{
+use crabpaste_core::config::load_or_create_state;
+use crabpaste_core::types::{
     self, GeneratePairCodeRequest, LocalAgentInfo, OperationStatus, OutboundPairRequest,
     PairCodeResponse, PairResponse, RemovePeerRequest,
 };
-use clipmesh_core::{launch_embedded_agent, LaunchOptions};
+use crabpaste_core::{launch_embedded_agent, LaunchOptions};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 #[derive(Parser, Debug)]
-#[command(name = "clipmeshctl", version, about = "Headless controller for ClipMesh")]
+#[command(name = "crabpastectl", version, about = "Headless controller for Crabpaste")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -81,7 +81,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("clipmesh=info,clipmesh_core=info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("crabpaste=info,crabpaste_core=info")),
         )
         .with_target(false)
         .compact()
@@ -219,7 +219,7 @@ async fn run_agent(
     .await?;
 
     let info = agent.runtime().local_info().await;
-    println!("clipmeshctl headless agent running");
+    println!("crabpastectl headless agent running");
     println!("  device_id   : {}", info.device.device_id);
     println!("  device_name : {}", info.device.device_name);
     println!("  listen      : {}", info.bind_addr);
@@ -258,7 +258,7 @@ where
         .get(url)
         .send()
         .await
-        .context("failed to reach local clipmesh agent")?;
+        .context("failed to reach local crabpaste agent")?;
 
     decode_response(response).await
 }
@@ -274,7 +274,7 @@ where
         .json(body)
         .send()
         .await
-        .context("failed to reach local clipmesh agent")?;
+        .context("failed to reach local crabpaste agent")?;
 
     decode_response(response).await
 }

@@ -1,21 +1,21 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
-      Name="ClipMesh"
-      Manufacturer="ClipMesh"
+      Name="Crabpaste"
+      Manufacturer="Crabpaste"
       Version="$(var.Version)"
       UpgradeCode="5C628E79-533D-4970-923A-74B1B1F9A632"
       Language="1033"
       Scope="perMachine">
-    <SummaryInformation Description="ClipMesh LAN clipboard sharing app" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of ClipMesh is already installed." />
+    <SummaryInformation Description="Crabpaste LAN clipboard sharing app" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Crabpaste is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="ClipMesh" />
+      <Directory Id="INSTALLFOLDER" Name="Crabpaste" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ProgramMenuDir" Name="ClipMesh" />
+      <Directory Id="ProgramMenuDir" Name="Crabpaste" />
     </StandardDirectory>
 
     <DirectoryRef Id="INSTALLFOLDER">
@@ -46,15 +46,15 @@
       <Component Id="cmpProgramMenuShortcut" Guid="*">
         <Shortcut
             Id="scClipmesh"
-            Name="ClipMesh"
-            Target="[INSTALLFOLDER]clipmesh.exe"
+            Name="Crabpaste"
+            Target="[INSTALLFOLDER]crabpaste.exe"
             WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
-        <RegistryValue Root="HKCU" Key="Software\ClipMesh" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Crabpaste" Name="installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
-    <Feature Id="MainFeature" Title="ClipMesh" Level="1">
+    <Feature Id="MainFeature" Title="Crabpaste" Level="1">
       <ComponentRef Id="cmpClipmeshGuiExe" />
       <ComponentRef Id="cmpClipmeshCliExe" />
       <ComponentRef Id="cmpReadme" />

@@ -24,9 +24,9 @@ switch ($Target) {
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$GuiBinary = Join-Path $Root ("target/{0}/release/clipmesh.exe" -f $Target)
-$CliBinary = Join-Path $Root ("target/{0}/release/clipmeshctl.exe" -f $Target)
-$WixProj = Join-Path $Root "packaging/wix/clipmesh.wixproj"
+$GuiBinary = Join-Path $Root ("target/{0}/release/crabpaste.exe" -f $Target)
+$CliBinary = Join-Path $Root ("target/{0}/release/crabpastectl.exe" -f $Target)
+$WixProj = Join-Path $Root "packaging/wix/crabpaste.wixproj"
 $WixOutputRoot = Join-Path $Root "packaging/wix/bin"
 $WixObjRoot = Join-Path $Root "packaging/wix/obj"
 $OutDirAbs = Join-Path $Root $OutDir
@@ -39,7 +39,7 @@ $ThirdPartyLicensePath = if (Test-Path $GeneratedLicenses) {
 }
 
 if (-not $SkipCargoBuild -and (-not (Test-Path $GuiBinary) -or -not (Test-Path $CliBinary))) {
-    cargo build --release -p clipmesh-gui -p clipmesh-cli --target $Target
+    cargo build --release -p crabpaste-gui -p crabpaste-cli --target $Target
 }
 
 if (-not (Test-Path $GuiBinary) -or -not (Test-Path $CliBinary)) {
@@ -62,7 +62,7 @@ dotnet build $WixProj `
     -p:GuiTargetPath="$GuiBinary" `
     -p:CliTargetPath="$CliBinary" `
     -p:ThirdPartyLicensePath="$ThirdPartyLicensePath" `
-    -p:OutputName="clipmesh-$Version-$Arch" `
+    -p:OutputName="crabpaste-$Version-$Arch" `
     -o $OutDirAbs
 
 $Candidate = Get-ChildItem -Path $OutDirAbs -Filter "*.msi" |
@@ -73,7 +73,7 @@ if (-not $Candidate) {
     throw "MSI build finished but no .msi file was found under $OutDirAbs"
 }
 
-$FinalPath = Join-Path $OutDirAbs ("clipmesh-{0}-{1}.msi" -f $Version, $Arch)
+$FinalPath = Join-Path $OutDirAbs ("crabpaste-{0}-{1}.msi" -f $Version, $Arch)
 if ($Candidate.FullName -ne $FinalPath) {
     Copy-Item $Candidate.FullName $FinalPath -Force
 }

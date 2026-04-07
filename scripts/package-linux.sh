@@ -24,24 +24,24 @@ case "$TARGET" in
 esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GUI_BIN="$ROOT_DIR/target/$TARGET/release/clipmesh"
-CLI_BIN="$ROOT_DIR/target/$TARGET/release/clipmeshctl"
+GUI_BIN="$ROOT_DIR/target/$TARGET/release/crabpaste"
+CLI_BIN="$ROOT_DIR/target/$TARGET/release/crabpastectl"
 
 if [[ ! -f "$GUI_BIN" || ! -f "$CLI_BIN" ]]; then
   echo "missing binaries under target/$TARGET/release" >&2
-  echo "run: cargo build --release -p clipmesh-gui -p clipmesh-cli --target $TARGET" >&2
+  echo "run: cargo build --release -p crabpaste-gui -p crabpaste-cli --target $TARGET" >&2
   exit 1
 fi
 
-STAGE_DIR="$ROOT_DIR/$OUT_DIR/stage/clipmesh-$VERSION-$ARCHIVE_SUFFIX"
-ARCHIVE_PATH="$ROOT_DIR/$OUT_DIR/clipmesh-$VERSION-$ARCHIVE_SUFFIX.tar.gz"
+STAGE_DIR="$ROOT_DIR/$OUT_DIR/stage/crabpaste-$VERSION-$ARCHIVE_SUFFIX"
+ARCHIVE_PATH="$ROOT_DIR/$OUT_DIR/crabpaste-$VERSION-$ARCHIVE_SUFFIX.tar.gz"
 
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/packaging/systemd" "$ROOT_DIR/$OUT_DIR"
 
-cp "$GUI_BIN" "$STAGE_DIR/bin/clipmesh"
-cp "$CLI_BIN" "$STAGE_DIR/bin/clipmeshctl"
-chmod +x "$STAGE_DIR/bin/clipmesh" "$STAGE_DIR/bin/clipmeshctl"
+cp "$GUI_BIN" "$STAGE_DIR/bin/crabpaste"
+cp "$CLI_BIN" "$STAGE_DIR/bin/crabpastectl"
+chmod +x "$STAGE_DIR/bin/crabpaste" "$STAGE_DIR/bin/crabpastectl"
 
 cp "$ROOT_DIR/README.md" "$STAGE_DIR/README.md"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"
@@ -54,7 +54,7 @@ else
   cp "$ROOT_DIR/THIRD_PARTY_LICENSES.md" "$STAGE_DIR/THIRD_PARTY_LICENSES.md"
 fi
 
-cp "$ROOT_DIR/packaging/systemd/clipmesh.service" "$STAGE_DIR/packaging/systemd/clipmesh.service"
+cp "$ROOT_DIR/packaging/systemd/crabpaste.service" "$STAGE_DIR/packaging/systemd/crabpaste.service"
 
 tar -C "$(dirname "$STAGE_DIR")" -czf "$ARCHIVE_PATH" "$(basename "$STAGE_DIR")"
 
