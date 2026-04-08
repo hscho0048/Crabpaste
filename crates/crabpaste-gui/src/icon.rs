@@ -4,7 +4,11 @@ use tray::Icon;
 
 pub fn window_icon() -> egui::IconData {
     let (rgba, width, height) = build_icon_rgba(64);
-    egui::IconData { rgba, width, height }
+    egui::IconData {
+        rgba,
+        width,
+        height,
+    }
 }
 
 pub fn tray_icon() -> Result<Icon> {
@@ -29,26 +33,8 @@ fn build_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
         }
     }
 
-    draw_rounded_rect(
-        &mut rgba,
-        size,
-        15,
-        14,
-        24,
-        30,
-        6,
-        [245, 247, 250, 255],
-    );
-    draw_rounded_rect(
-        &mut rgba,
-        size,
-        27,
-        20,
-        24,
-        30,
-        6,
-        [255, 255, 255, 255],
-    );
+    draw_rounded_rect(&mut rgba, size, 15, 14, 24, 30, 6, [245, 247, 250, 255]);
+    draw_rounded_rect(&mut rgba, size, 27, 20, 24, 30, 6, [255, 255, 255, 255]);
 
     draw_rect(&mut rgba, size, 20, 24, 14, 3, [24, 83, 191, 255]);
     draw_rect(&mut rgba, size, 20, 30, 14, 3, [24, 83, 191, 180]);
@@ -58,15 +44,7 @@ fn build_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
     (rgba, size, size)
 }
 
-fn draw_rect(
-    rgba: &mut [u8],
-    size: u32,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-    color: [u8; 4],
-) {
+fn draw_rect(rgba: &mut [u8], size: u32, x: u32, y: u32, width: u32, height: u32, color: [u8; 4]) {
     for yy in y..(y + height).min(size) {
         for xx in x..(x + width).min(size) {
             set_pixel(rgba, size, xx, yy, color);
@@ -94,8 +72,16 @@ fn draw_rounded_rect(
             let should_fill = if within_x || within_y {
                 true
             } else {
-                let corner_x = if local_x < radius { radius - local_x } else { local_x + radius + 1 - width };
-                let corner_y = if local_y < radius { radius - local_y } else { local_y + radius + 1 - height };
+                let corner_x = if local_x < radius {
+                    radius - local_x
+                } else {
+                    local_x + radius + 1 - width
+                };
+                let corner_y = if local_y < radius {
+                    radius - local_y
+                } else {
+                    local_y + radius + 1 - height
+                };
                 corner_x * corner_x + corner_y * corner_y <= radius * radius
             };
 

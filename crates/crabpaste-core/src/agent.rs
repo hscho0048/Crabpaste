@@ -1,16 +1,18 @@
-use crate::clipboard::{fingerprint_item, ClipboardCommand, ClipboardObserved, ClipboardWorkerHandle};
+use crate::clipboard::{
+    fingerprint_item, ClipboardCommand, ClipboardObserved, ClipboardWorkerHandle,
+};
 use crate::config::{save_state, AppPaths, PersistedState};
 use crate::types::{
-    ClipItem, ClipboardMessage, DeviceCard, DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo,
-    OperationStatus, OutboundPairRequest, PairCodeResponse, PairRequest, PairResponse, TrustedPeer,
-    WsEnvelope, PROTOCOL_VERSION,
+    ClipItem, ClipboardMessage, DeviceCard, DiscoveredPeer, GeneratePairCodeRequest,
+    LocalAgentInfo, OperationStatus, OutboundPairRequest, PairCodeResponse, PairRequest,
+    PairResponse, TrustedPeer, WsEnvelope, PROTOCOL_VERSION,
 };
 use crate::util::{
     choose_primary_address, now_epoch_s, parse_host_port, random_pair_code, random_token,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, mpsc::Sender as StdSender};
+use std::sync::{mpsc::Sender as StdSender, Arc};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 
 #[derive(Debug, Clone)]
@@ -57,7 +59,11 @@ struct TargetEndpoint {
 }
 
 impl AppRuntime {
-    pub fn new(paths: AppPaths, persisted: PersistedState, clipboard: ClipboardWorkerHandle) -> Self {
+    pub fn new(
+        paths: AppPaths,
+        persisted: PersistedState,
+        clipboard: ClipboardWorkerHandle,
+    ) -> Self {
         let (clip_notify_tx, _) = broadcast::channel(16);
         Self {
             inner: Arc::new(InnerState {
@@ -113,14 +119,29 @@ impl AppRuntime {
     }
 
     pub async fn discovered_list(&self) -> Vec<DiscoveredPeer> {
-        let mut peers: Vec<DiscoveredPeer> = self.inner.discovered.read().await.values().cloned().collect();
-        peers.sort_by(|a, b| a.device_name.cmp(&b.device_name).then(a.device_id.cmp(&b.device_id)));
+        let mut peers: Vec<DiscoveredPeer> = self
+            .inner
+            .discovered
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        peers.sort_by(|a, b| {
+            a.device_name
+                .cmp(&b.device_name)
+                .then(a.device_id.cmp(&b.device_id))
+        });
         peers
     }
 
     pub async fn trusted_peers(&self) -> Vec<TrustedPeer> {
         let mut peers = self.inner.persisted.read().await.trusted_peers.clone();
-        peers.sort_by(|a, b| a.device_name.cmp(&b.device_name).then(a.device_id.cmp(&b.device_id)));
+        peers.sort_by(|a, b| {
+            a.device_name
+                .cmp(&b.device_name)
+                .then(a.device_id.cmp(&b.device_id))
+        });
         peers
     }
 
@@ -198,7 +219,6 @@ impl AppRuntime {
             ),
         })
     }
-
 
     pub async fn generate_pair_code(&self, request: GeneratePairCodeRequest) -> PairCodeResponse {
         let ttl = request.ttl_secs.unwrap_or(300).clamp(30, 900);
@@ -290,7 +310,11 @@ impl AppRuntime {
 
         self.upsert_peer(
             paired.responder_card.clone(),
-            paired.responder_card.advertised_address.clone().or(Some(endpoint.address.clone())),
+            paired
+                .responder_card
+                .advertised_address
+                .clone()
+                .or(Some(endpoint.address.clone())),
             requester_inbound_token,
             paired.responder_inbound_token.clone(),
         )
@@ -321,7 +345,9 @@ impl AppRuntime {
 
     pub async fn authorize_inbound(&self, device_id: &str, token: &str) -> Result<()> {
         if !self.expects_inbound_from(device_id).await {
-            bail!("this peer should use the existing outbound direction instead of opening inbound");
+            bail!(
+                "this peer should use the existing outbound direction instead of opening inbound"
+            );
         }
 
         let state = self.inner.persisted.read().await;
@@ -353,7 +379,11 @@ impl AppRuntime {
         peer_id: String,
         tx: mpsc::UnboundedSender<WsEnvelope>,
     ) {
-        self.inner.active_connections.write().await.insert(peer_id, tx);
+        self.inner
+            .active_connections
+            .write()
+            .await
+            .insert(peer_id, tx);
     }
 
     pub async fn unregister_connection(&self, peer_id: &str) {
@@ -362,7 +392,11 @@ impl AppRuntime {
     }
 
     pub async fn has_active_connection(&self, peer_id: &str) -> bool {
-        self.inner.active_connections.read().await.contains_key(peer_id)
+        self.inner
+            .active_connections
+            .read()
+            .await
+            .contains_key(peer_id)
     }
 
     pub async fn mark_connecting(&self, peer_id: &str) -> bool {
@@ -463,7 +497,8 @@ impl AppRuntime {
             item: event.item,
         };
         self.remember_message_id(&message.message_id).await;
-        self.broadcast(WsEnvelope::Clipboard { message }, None).await;
+        self.broadcast(WsEnvelope::Clipboard { message }, None)
+            .await;
     }
 
     pub async fn handle_received_clipboard(
@@ -623,13 +658,19 @@ impl AppRuntime {
         {
             let mut state = self.inner.persisted.write().await;
             before_len = state.trusted_peers.len();
-            state.trusted_peers.retain(|peer| peer.device_id != device_id);
+            state
+                .trusted_peers
+                .retain(|peer| peer.device_id != device_id);
             after_len = state.trusted_peers.len();
             state.updated_at_epoch_s = now_epoch_s();
         }
         if after_len < before_len {
             let _ = self.send_to_peer(device_id, WsEnvelope::Unpair).await;
-            self.inner.active_connections.write().await.remove(device_id);
+            self.inner
+                .active_connections
+                .write()
+                .await
+                .remove(device_id);
             self.save_snapshot().await?;
             Ok(OperationStatus {
                 ok: true,

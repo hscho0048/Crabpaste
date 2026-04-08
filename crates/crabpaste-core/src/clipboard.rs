@@ -62,7 +62,9 @@ pub fn start_worker(
                                     last_seen = Some(fp);
                                 }
                                 Err(err) => {
-                                    eprintln!("crabpaste: failed to apply remote clipboard item: {err}");
+                                    eprintln!(
+                                        "crabpaste: failed to apply remote clipboard item: {err}"
+                                    );
                                 }
                             }
                         }

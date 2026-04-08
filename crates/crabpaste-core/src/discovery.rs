@@ -15,7 +15,8 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
     let daemon = ServiceDaemon::new().context("failed to start mDNS daemon")?;
 
     let card = runtime.local_card().await;
-    let local_ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let local_ip =
+        local_ip_address::local_ip().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let host_name = format!(
         "{}-{}.local.",
         sanitize_dns_label(&card.device_name),
@@ -89,10 +90,13 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
                     runtime_for_task.update_discovered(discovered).await;
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => {
-                    runtime_for_task.remove_discovered_by_fullname(&fullname).await;
+                    runtime_for_task
+                        .remove_discovered_by_fullname(&fullname)
+                        .await;
                 }
-                ServiceEvent::SearchStarted(_) | ServiceEvent::SearchStopped(_) | ServiceEvent::ServiceFound(_, _) => {
-                }
+                ServiceEvent::SearchStarted(_)
+                | ServiceEvent::SearchStopped(_)
+                | ServiceEvent::ServiceFound(_, _) => {}
                 _ => {}
             }
         }

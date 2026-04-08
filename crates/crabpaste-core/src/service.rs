@@ -116,7 +116,9 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
     let clipboard_runtime = runtime.clone();
     let clipboard_bridge_task = tokio::spawn(async move {
         while let Some(event) = observed_rx.recv().await {
-            clipboard_runtime.handle_local_clipboard_observed(event).await;
+            clipboard_runtime
+                .handle_local_clipboard_observed(event)
+                .await;
         }
     });
 
@@ -135,7 +137,9 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
                 let runtime_for_peer = connector_runtime.clone();
                 tokio::spawn(async move {
                     let peer_id = plan.peer_id.clone();
-                    if let Err(err) = crate::peer::connect_outbound(runtime_for_peer.clone(), plan).await {
+                    if let Err(err) =
+                        crate::peer::connect_outbound(runtime_for_peer.clone(), plan).await
+                    {
                         tracing::debug!(peer = %peer_id, "outbound connection ended: {err:#}");
                     }
                     runtime_for_peer.clear_connecting(&peer_id).await;
@@ -144,7 +148,10 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
         }
     });
 
-    let bind_addr = format!("{}:{}", persisted.config.listen_addr, persisted.config.listen_port);
+    let bind_addr = format!(
+        "{}:{}",
+        persisted.config.listen_addr, persisted.config.listen_port
+    );
     let listener = TcpListener::bind(&bind_addr)
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;

@@ -3,7 +3,7 @@ use crate::types::{
     GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse, PairRequest,
     PairResponse, RemovePeerRequest,
 };
-use axum::extract::{Query, State, ws::WebSocketUpgrade};
+use axum::extract::{ws::WebSocketUpgrade, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -48,7 +48,9 @@ async fn info(State(runtime): State<AppRuntime>) -> ApiResult<crate::types::Loca
     Ok(Json(runtime.local_info().await))
 }
 
-async fn discovered(State(runtime): State<AppRuntime>) -> ApiResult<Vec<crate::types::DiscoveredPeer>> {
+async fn discovered(
+    State(runtime): State<AppRuntime>,
+) -> ApiResult<Vec<crate::types::DiscoveredPeer>> {
     Ok(Json(runtime.discovered_list().await))
 }
 
@@ -101,13 +103,18 @@ async fn ws_handler(
     Query(query): Query<WsQuery>,
     State(runtime): State<AppRuntime>,
 ) -> Response {
-    if let Err(err) = runtime.authorize_inbound(&query.device_id, &query.token).await {
+    if let Err(err) = runtime
+        .authorize_inbound(&query.device_id, &query.token)
+        .await
+    {
         return api_error(StatusCode::UNAUTHORIZED, err.to_string()).into_response();
     }
 
     let peer_id = query.device_id.clone();
     ws.on_upgrade(move |socket| async move {
-        if let Err(err) = crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), socket).await {
+        if let Err(err) =
+            crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), socket).await
+        {
             tracing::warn!(peer = %peer_id, "websocket closed with error: {err}");
         }
     })

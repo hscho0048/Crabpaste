@@ -31,7 +31,9 @@ pub async fn handle_inbound_socket(
     let (mut writer, mut reader) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<WsEnvelope>();
 
-    runtime.register_connection(peer_id.clone(), tx.clone()).await;
+    runtime
+        .register_connection(peer_id.clone(), tx.clone())
+        .await;
     runtime.clear_connecting(&peer_id).await;
     let _ = tx.send(WsEnvelope::Hello {
         device: runtime.local_card().await,
@@ -57,7 +59,9 @@ pub async fn handle_inbound_socket(
                 break;
             }
         }
-        runtime_for_writer.unregister_connection(&peer_for_writer).await;
+        runtime_for_writer
+            .unregister_connection(&peer_for_writer)
+            .await;
     });
 
     while let Some(frame) = reader.next().await {
@@ -67,7 +71,12 @@ pub async fn handle_inbound_socket(
             }
             Ok(AxumMessage::Ping(payload)) => {
                 let _ = runtime
-                    .send_to_peer(&peer_id, WsEnvelope::Pong { ts: payload.len() as u64 })
+                    .send_to_peer(
+                        &peer_id,
+                        WsEnvelope::Pong {
+                            ts: payload.len() as u64,
+                        },
+                    )
                     .await;
             }
             Ok(AxumMessage::Binary(_)) | Ok(AxumMessage::Pong(_)) => {}
@@ -95,7 +104,9 @@ where
     let (mut writer, mut reader) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<WsEnvelope>();
 
-    runtime.register_connection(peer_id.clone(), tx.clone()).await;
+    runtime
+        .register_connection(peer_id.clone(), tx.clone())
+        .await;
     runtime.clear_connecting(&peer_id).await;
     let _ = tx.send(WsEnvelope::Hello {
         device: runtime.local_card().await,
@@ -121,7 +132,9 @@ where
                 break;
             }
         }
-        runtime_for_writer.unregister_connection(&peer_for_writer).await;
+        runtime_for_writer
+            .unregister_connection(&peer_for_writer)
+            .await;
     });
 
     while let Some(frame) = reader.next().await {
@@ -129,7 +142,9 @@ where
             Ok(ClientMessage::Text(text)) => {
                 process_envelope(&runtime, &peer_id, text.as_str()).await?;
             }
-            Ok(ClientMessage::Ping(_)) | Ok(ClientMessage::Pong(_)) | Ok(ClientMessage::Binary(_)) => {}
+            Ok(ClientMessage::Ping(_))
+            | Ok(ClientMessage::Pong(_))
+            | Ok(ClientMessage::Binary(_)) => {}
             Ok(ClientMessage::Close(_)) => break,
             Ok(ClientMessage::Frame(_)) => {}
             Err(err) => {

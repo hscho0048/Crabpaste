@@ -82,7 +82,9 @@ pub struct OperationStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClipItem {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     ImagePng {
         png_base64: String,
         width: u32,

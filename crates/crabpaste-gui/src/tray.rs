@@ -80,9 +80,11 @@ impl TrayHandle {
                                                 let ctx = ctx.clone();
                                                 handle.spawn(async move {
                                                     let _ = runtime
-                                                        .generate_pair_code(GeneratePairCodeRequest {
-                                                            ttl_secs: Some(300),
-                                                        })
+                                                        .generate_pair_code(
+                                                            GeneratePairCodeRequest {
+                                                                ttl_secs: Some(300),
+                                                            },
+                                                        )
                                                         .await;
                                                     ctx.request_repaint();
                                                 });

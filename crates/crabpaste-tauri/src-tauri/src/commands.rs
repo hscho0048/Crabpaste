@@ -1,7 +1,7 @@
 use crate::AppState;
 use crabpaste_core::types::{
-    GeneratePairCodeRequest, LocalAgentInfo, OutboundPairRequest, PairCodeResponse,
-    TrustedPeer, DiscoveredPeer,
+    DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, OutboundPairRequest, PairCodeResponse,
+    TrustedPeer,
 };
 use tauri::State;
 
@@ -46,10 +46,7 @@ pub async fn pair_outbound(
 }
 
 #[tauri::command]
-pub async fn remove_peer(
-    state: State<'_, AppState>,
-    device_id: String,
-) -> Result<String, String> {
+pub async fn remove_peer(state: State<'_, AppState>, device_id: String) -> Result<String, String> {
     let status = state
         .runtime
         .remove_peer(&device_id)
