@@ -197,6 +197,9 @@ async fn run_agent(
 ) -> Result<()> {
     let (paths, mut persisted) = load_or_create_state()?;
 
+    #[cfg(target_os = "windows")]
+    ensure_firewall_rule(persisted.config.listen_port);
+
     if let Some(bind) = bind {
         persisted.config.listen_addr = bind;
     }
@@ -340,5 +343,56 @@ where
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         anyhow::bail!("agent returned {status}: {text}")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_firewall_rule(port: u16) {
+    use std::process::Command;
+
+    let rule_name = "Crabpaste";
+
+    // 이미 규칙이 있는지 확인
+    let check = Command::new("netsh")
+        .args([
+            "advfirewall", "firewall", "show", "rule",
+            &format!("name={rule_name}"),
+        ])
+        .output();
+
+    let already_exists = check
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if already_exists {
+        tracing::debug!("firewall rule '{rule_name}' already exists, skipping");
+        return;
+    }
+
+    // 규칙 추가
+    let result = Command::new("netsh")
+        .args([
+            "advfirewall", "firewall", "add", "rule",
+            &format!("name={rule_name}"),
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            &format!("localport={port}"),
+        ])
+        .output();
+
+    match result {
+        Ok(o) if o.status.success() => {
+            tracing::info!("firewall rule '{rule_name}' added for port {port}");
+        }
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            tracing::warn!(
+                "firewall rule 추가 실패 (관리자 권한으로 실행하면 자동 설정됩니다): {stderr}"
+            );
+        }
+        Err(e) => {
+            tracing::warn!("netsh 실행 실패: {e}");
+        }
     }
 }
