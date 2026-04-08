@@ -237,8 +237,8 @@ impl AppRuntime {
         self.upsert_peer(
             req.requester_card.clone(),
             req.requester_card.advertised_address.clone(),
-            req.requester_inbound_token.clone(),
             responder_inbound_token.clone(),
+            req.requester_inbound_token.clone(),
         )
         .await?;
 
