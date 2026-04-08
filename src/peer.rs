@@ -16,9 +16,9 @@ pub async fn connect_outbound(runtime: AppRuntime, plan: OutboundPlan) -> Result
         urlencoding::encode(&plan.outbound_token)
     );
 
-    let (socket, _) = connect_async(url)
+    let (socket, _) = connect_async(&url)
         .await
-        .context("outbound websocket connect failed")?;
+        .with_context(|| format!("outbound websocket connect failed: {url}"))?;
 
     run_client_socket(runtime, plan.peer_id, socket).await
 }
