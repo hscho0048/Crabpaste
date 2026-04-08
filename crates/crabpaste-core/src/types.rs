@@ -105,6 +105,7 @@ pub enum WsEnvelope {
     Clipboard { message: ClipboardMessage },
     Ping { ts: u64 },
     Pong { ts: u64 },
+    Unpair,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

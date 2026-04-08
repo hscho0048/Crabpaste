@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Crabpaste | Settings</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+  tailwind.config = {
+    darkMode: "class",
+    theme: {
+      extend: {
+        colors: {
+          "background": "#041329", "surface": "#041329", "surface-dim": "#041329",
+          "surface-container-lowest": "#010e24", "surface-container-low": "#0d1c32",
+          "surface-container": "#112036", "surface-container-high": "#1c2a41",
+          "surface-container-highest": "#27354c", "surface-bright": "#2c3951",
+          "surface-variant": "#27354c", "surface-tint": "#89ceff",
+          "on-surface": "#d6e3ff", "on-surface-variant": "#bdc8d2",
+          "on-background": "#d6e3ff", "inverse-surface": "#d6e3ff", "inverse-on-surface": "#233148",
+          "primary": "#89ceff", "primary-container": "#00b4ff", "primary-fixed": "#c9e6ff",
+          "primary-fixed-dim": "#89ceff", "on-primary": "#00344d", "on-primary-container": "#004361",
+          "on-primary-fixed": "#001e2f", "on-primary-fixed-variant": "#004c6e", "inverse-primary": "#006591",
+          "secondary": "#b6c6ed", "secondary-container": "#374767", "secondary-fixed": "#d8e2ff",
+          "secondary-fixed-dim": "#b6c6ed", "on-secondary": "#20304f", "on-secondary-container": "#a5b5db",
+          "on-secondary-fixed": "#091b39", "on-secondary-fixed-variant": "#374767",
+          "tertiary": "#78dc77", "tertiary-container": "#5bbe5d", "tertiary-fixed": "#94f990",
+          "tertiary-fixed-dim": "#78dc77", "on-tertiary": "#00390a", "on-tertiary-container": "#004910",
+          "on-tertiary-fixed": "#002204", "on-tertiary-fixed-variant": "#005313",
+          "error": "#ffb4ab", "error-container": "#93000a", "on-error": "#690005", "on-error-container": "#ffdad6",
+          "outline": "#87929c", "outline-variant": "#3e4851"
+        },
+        borderRadius: { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" },
+        fontFamily: { "headline": ["Manrope"], "body": ["Inter"], "label": ["Space Grotesk"] }
+      }
+    }
+  }
+</script>
+<style>
+  .inner-glow-outline-variant-20 { box-shadow: inset 0 0 0 1px rgba(62, 72, 81, 0.2); }
+  .glass-card { background: rgba(39, 53, 76, 0.6); backdrop-filter: blur(20px); }
+  .primary-gradient { background: linear-gradient(135deg, #89ceff 0%, #00b4ff 100%); }
+  .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+  .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+  .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(137, 206, 255, 0.2); border-radius: 10px; }
+</style>
+</head>
+<body class="bg-background text-on-background font-body selection:bg-primary-container/30 min-h-screen overflow-hidden">
+<header class="flex justify-between items-center px-6 h-14 w-full fixed top-0 z-50 bg-[#041329]/80 backdrop-blur-xl inner-glow-outline-variant-20">
+  <div class="flex items-center gap-3">
+    <div class="w-8 h-8 rounded-lg primary-gradient flex items-center justify-center shadow-lg shadow-primary-container/20">
+      <span class="material-symbols-outlined text-on-primary-container text-xl" style="font-variation-settings: 'FILL' 1;">content_paste</span>
+    </div>
+    <h1 class="text-xl font-bold tracking-wider text-[#00B4FF] uppercase font-headline">Crabpaste</h1>
+  </div>
+  <div class="flex items-center gap-2">
+    <button onclick="window.__TAURI__?.window?.getCurrent().minimize()" class="p-2 text-slate-400 hover:text-white hover:bg-white/5 transition-colors rounded-lg">
+      <span class="material-symbols-outlined text-[18px]">minimize</span>
+    </button>
+    <button onclick="window.__TAURI__?.window?.getCurrent().close()" class="p-2 text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors rounded-lg">
+      <span class="material-symbols-outlined text-[18px]">close</span>
+    </button>
+  </div>
+</header>
+<main class="pt-14 pb-20 flex min-h-screen">
+  <aside class="fixed left-0 top-14 bottom-0 flex flex-col p-4 bg-[#041329] w-64 border-r border-white/5 hidden md:flex">
+    <div class="mb-8 px-2">
+      <div class="flex items-center gap-3 mb-1">
+        <div class="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center">
+          <span class="material-symbols-outlined text-primary text-sm">computer</span>
+        </div>
+        <div>
+          <p class="text-on-surface font-headline font-bold text-sm" id="sidebar-device-name">Loading...</p>
+          <p class="text-[10px] text-tertiary font-label tracking-widest uppercase">This Device</p>
+        </div>
+      </div>
+    </div>
+    <nav class="flex-1 space-y-1">
+      <a class="flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest" href="crabpaste_ui_device.html"><span class="material-symbols-outlined">devices</span><span>Devices</span></a>
+      <a class="flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest" href="crabpaste_ui_streams.html"><span class="material-symbols-outlined">dynamic_feed</span><span>Streams</span></a>
+      <a class="flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest" href="crabpaste_ui_security.html"><span class="material-symbols-outlined">verified_user</span><span>Security</span></a>
+      <a class="flex items-center gap-3 px-4 py-3 rounded-xl bg-gradient-to-r from-[#00B4FF]/20 to-transparent border-l-2 border-[#00B4FF] text-[#00B4FF] font-label uppercase text-xs tracking-widest" href="crabpaste_ui_setting.html"><span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">settings</span><span>Settings</span></a>
+    </nav>
+    <div class="mt-auto mx-2 rounded-xl border border-tertiary/20 bg-tertiary/5 px-4 py-3">
+      <div class="flex items-center gap-2">
+        <div class="h-2 w-2 rounded-full bg-tertiary animate-pulse"></div>
+        <span class="font-label text-[10px] uppercase tracking-widest text-tertiary">Running</span>
+      </div>
+    </div>
+  </aside>
+  <section class="flex-1 ml-0 md:ml-64 p-8 overflow-y-auto custom-scrollbar">
+    <div class="max-w-4xl mx-auto mb-8">
+      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">App Preferences<span class="h-px flex-1 bg-outline-variant/30"></span></h2>
+      <div class="glass-card p-8 rounded-2xl flex flex-col gap-6 border border-white/10">
+        <div class="flex items-center gap-4">
+          <span class="material-symbols-outlined text-primary-container">tune</span>
+          <h3 class="font-headline font-bold text-xl">Device</h3>
+        </div>
+        <div class="flex flex-col gap-2">
+          <label class="font-medium text-on-surface">Device Name</label>
+          <p class="text-sm text-slate-400">Name shown to other devices on the network.</p>
+          <input id="device-name" type="text" class="bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface outline-none focus:ring-1 focus:ring-primary-container"/>
+        </div>
+        <div class="flex flex-col gap-2">
+          <label class="font-medium text-on-surface">Poll Interval (ms)</label>
+          <p class="text-sm text-slate-400">How often to check for clipboard changes. Minimum 100ms.</p>
+          <input id="poll-ms" type="number" min="100" step="100" class="bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface outline-none focus:ring-1 focus:ring-primary-container w-40"/>
+        </div>
+        <div class="flex items-center justify-between gap-4">
+          <div class="flex flex-col gap-1">
+            <label class="font-medium text-on-surface">Image Sharing</label>
+            <p class="text-sm text-slate-400">Sync clipboard images, not just text.</p>
+          </div>
+          <button id="images-toggle" onclick="toggleImages()" class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none">
+            <span id="images-thumb" class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"></span>
+          </button>
+        </div>
+        <button onclick="saveSettings()" class="py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container">Save Settings</button>
+        <p id="save-status" class="text-xs text-slate-400 font-label text-center"></p>
+      </div>
+    </div>
+    <div class="max-w-4xl mx-auto">
+      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">App Info<span class="h-px flex-1 bg-outline-variant/30"></span></h2>
+      <div class="space-y-4">
+        <div class="glass-card p-4 rounded-2xl border border-white/10">
+          <div class="flex items-center gap-3">
+            <span class="material-symbols-outlined text-slate-500">info</span>
+            <div class="flex flex-col">
+              <span class="text-xs text-slate-500 font-label uppercase tracking-widest">Version</span>
+              <span class="text-sm font-bold">v0.2.0</span>
+            </div>
+          </div>
+        </div>
+        <div class="glass-card p-4 rounded-2xl border border-white/10">
+          <div class="flex items-center gap-3">
+            <span class="material-symbols-outlined text-slate-500">router</span>
+            <div class="flex flex-col">
+              <span class="text-xs text-slate-500 font-label uppercase tracking-widest">Listen Address</span>
+              <span class="text-sm font-bold font-mono" id="bind-addr">-</span>
+            </div>
+          </div>
+        </div>
+        <div class="glass-card p-4 rounded-2xl border border-white/10">
+          <div class="flex items-center gap-3">
+            <span class="material-symbols-outlined text-slate-500">fingerprint</span>
+            <div class="flex flex-col">
+              <span class="text-xs text-slate-500 font-label uppercase tracking-widest">Device ID</span>
+              <span class="text-sm font-bold font-mono break-all" id="device-id">-</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+const { invoke } = window.__TAURI__?.core ?? { invoke: async () => {} };
+let allowImages = true;
+async function loadSettings() {
+  try {
+    const info = await invoke('get_info');
+    document.getElementById('sidebar-device-name').textContent = info.device.device_name;
+    document.getElementById('device-name').value = info.device.device_name;
+    document.getElementById('poll-ms').value = info.poll_interval_ms;
+    document.getElementById('bind-addr').textContent = info.bind_addr;
+    document.getElementById('device-id').textContent = info.device.device_id;
+    allowImages = info.device.supports_images;
+    updateImagesToggle();
+  } catch (e) { console.error(e); }
+}
+function updateImagesToggle() {
+  const toggle = document.getElementById('images-toggle');
+  const thumb = document.getElementById('images-thumb');
+  toggle.className = `relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${allowImages ? 'bg-primary-container' : 'bg-surface-container-highest'}`;
+  thumb.className = `inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${allowImages ? 'translate-x-6' : 'translate-x-1'}`;
+}
+function toggleImages() {
+  allowImages = !allowImages;
+  updateImagesToggle();
+}
+async function saveSettings() {
+  const name = document.getElementById('device-name').value.trim();
+  const pollMs = parseInt(document.getElementById('poll-ms').value);
+  const status = document.getElementById('save-status');
+  if (!name) { status.textContent = 'Device name cannot be empty.'; return; }
+  if (isNaN(pollMs) || pollMs < 100) { status.textContent = 'Poll interval must be at least 100ms.'; return; }
+  status.textContent = 'Saving...';
+  try {
+    await invoke('update_preferences', { deviceName: name, pollIntervalMs: pollMs, allowImages });
+    document.getElementById('sidebar-device-name').textContent = name;
+    status.textContent = 'Saved!';
+    setTimeout(() => { status.textContent = ''; }, 2000);
+  } catch (e) { status.textContent = 'Failed: ' + e; }
+}
+loadSettings();
+</script>
+</body>
+</html>

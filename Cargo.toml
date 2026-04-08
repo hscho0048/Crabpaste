@@ -3,6 +3,7 @@ members = [
   "crates/crabpaste-core",
   "crates/crabpaste-cli",
   "crates/crabpaste-gui",
+  "crates/crabpaste-tauri/src-tauri",
 ]
 default-members = [
   "crates/crabpaste-cli",

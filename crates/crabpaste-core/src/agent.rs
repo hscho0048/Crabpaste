@@ -628,6 +628,7 @@ impl AppRuntime {
             state.updated_at_epoch_s = now_epoch_s();
         }
         if after_len < before_len {
+            let _ = self.send_to_peer(device_id, WsEnvelope::Unpair).await;
             self.inner.active_connections.write().await.remove(device_id);
             self.save_snapshot().await?;
             Ok(OperationStatus {
