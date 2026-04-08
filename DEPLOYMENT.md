@@ -39,10 +39,16 @@ cargo build --release -p crabpaste-cli --target x86_64-pc-windows-msvc
 .\scripts\package-windows-portable.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0
 ```
 
-### MSI
+### MSI for egui app
 
 ```powershell
 .\scripts\build-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0
+```
+
+### MSI for Tauri app
+
+```powershell
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0
 ```
 
 ## Windows ARM64
@@ -60,10 +66,16 @@ cargo build --release -p crabpaste-cli --target aarch64-pc-windows-msvc
 .\scripts\package-windows-portable.ps1 -Target aarch64-pc-windows-msvc -Version 0.2.0
 ```
 
-### MSI
+### MSI for egui app
 
 ```powershell
 .\scripts\build-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.2.0
+```
+
+### MSI for Tauri app
+
+```powershell
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.2.0
 ```
 
 ## 릴리스 전 체크
