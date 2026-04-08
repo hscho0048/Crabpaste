@@ -254,7 +254,7 @@ async fn run_agent(
                 tokio::spawn(async move {
                     let peer_id = plan.peer_id.clone();
                     if let Err(err) = peer::connect_outbound(runtime_for_peer.clone(), plan).await {
-                        tracing::debug!(peer = %peer_id, "outbound connection ended: {err}");
+                        tracing::debug!(peer = %peer_id, "outbound connection ended: {err:#}");
                     }
                     runtime_for_peer.clear_connecting(&peer_id).await;
                 });
