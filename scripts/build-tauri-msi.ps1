@@ -16,7 +16,7 @@ switch ($Target) {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $TauriDir = Join-Path $Root "crates/crabpaste-tauri/src-tauri"
-$BundleDir = Join-Path $TauriDir ("target/{0}/release/bundle/msi" -f $Target)
+$BundleDir = Join-Path $Root ("target/{0}/release/bundle/msi" -f $Target)
 $OutDirAbs = Join-Path $Root $OutDir
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
