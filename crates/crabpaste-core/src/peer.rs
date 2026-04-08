@@ -157,6 +157,10 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
             let _ = runtime.send_to_peer(peer_id, WsEnvelope::Pong { ts }).await;
         }
         WsEnvelope::Pong { .. } => {}
+        WsEnvelope::Unpair => {
+            tracing::info!(peer = %peer_id, "received unpair request, removing peer");
+            let _ = runtime.remove_peer(peer_id).await;
+        }
     }
     Ok(())
 }
