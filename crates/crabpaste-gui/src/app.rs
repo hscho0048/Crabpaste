@@ -343,7 +343,7 @@ impl CrabpasteGuiApp {
                         self.lang.text_only()
                     });
                     if ui.button(self.lang.btn_set_as_target()).clicked() {
-                        self.pair_target_input = device.device_name.clone();
+                        self.pair_target_input = discovered_endpoint(&device);
                     }
                 });
                 ui.monospace(format!("id: {}", device.device_id));
@@ -448,6 +448,15 @@ impl CrabpasteGuiApp {
             }
         });
     }
+}
+
+fn discovered_endpoint(device: &DiscoveredPeer) -> String {
+    let host = device
+        .addresses
+        .first()
+        .cloned()
+        .unwrap_or_else(|| device.host.clone());
+    format!("{host}:{}", device.port)
 }
 
 impl eframe::App for CrabpasteGuiApp {

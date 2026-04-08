@@ -242,7 +242,7 @@ async function loadDiscoveredDevices() {
               <p class="font-label text-[10px] text-outline/60 uppercase tracking-tighter mt-0.5">${device.addresses[0] ?? device.host}:${device.port}</p>
             </div>
           </div>
-          <button onclick="setTarget('${device.device_name}')" class="px-4 py-2 rounded-lg border border-outline-variant text-on-surface-variant font-label text-[10px] uppercase tracking-widest font-bold hover:bg-primary-container hover:text-on-primary-container hover:border-transparent transition-all">
+          <button onclick="setTarget('${device.addresses[0] ?? device.host}:${device.port}')" class="px-4 py-2 rounded-lg border border-outline-variant text-on-surface-variant font-label text-[10px] uppercase tracking-widest font-bold hover:bg-primary-container hover:text-on-primary-container hover:border-transparent transition-all">
             Select
           </button>
         </div>
