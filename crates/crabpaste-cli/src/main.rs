@@ -10,7 +10,11 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 #[derive(Parser, Debug)]
-#[command(name = "crabpastectl", version, about = "Headless controller for Crabpaste")]
+#[command(
+    name = "crabpastectl",
+    version,
+    about = "Headless controller for Crabpaste"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -80,8 +84,9 @@ async fn main() -> Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("crabpaste=info,crabpaste_core=info")),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("crabpaste=info,crabpaste_core=info")
+            }),
         )
         .with_target(false)
         .compact()
@@ -103,7 +108,14 @@ async fn main() -> Result<()> {
             println!("device_id      : {}", info.device.device_id);
             println!("device_name    : {}", info.device.device_name);
             println!("bind_addr      : {}", info.bind_addr);
-            println!("images         : {}", if info.device.supports_images { "on" } else { "off" });
+            println!(
+                "images         : {}",
+                if info.device.supports_images {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
             println!("poll_interval  : {} ms", info.poll_interval_ms);
             Ok(())
         }
@@ -165,7 +177,11 @@ async fn main() -> Result<()> {
             println!("expires_epoch  : {}", response.expires_at_epoch_s);
             Ok(())
         }
-        Commands::Pair { local, target, code } => {
+        Commands::Pair {
+            local,
+            target,
+            code,
+        } => {
             let base = local_base_url(local)?;
             let response: PairResponse = post_json(
                 &base,
@@ -175,8 +191,7 @@ async fn main() -> Result<()> {
             .await?;
             println!(
                 "paired         : {} ({})",
-                response.responder_card.device_name,
-                response.responder_card.device_id
+                response.responder_card.device_name, response.responder_card.device_id
             );
             println!(
                 "images         : {}",
@@ -190,12 +205,8 @@ async fn main() -> Result<()> {
         }
         Commands::Unpair { local, device_id } => {
             let base = local_base_url(local)?;
-            let response: OperationStatus = post_json(
-                &base,
-                "/api/peers/remove",
-                &RemovePeerRequest { device_id },
-            )
-            .await?;
+            let response: OperationStatus =
+                post_json(&base, "/api/peers/remove", &RemovePeerRequest { device_id }).await?;
             println!("{}", response.message);
             Ok(())
         }
@@ -225,7 +236,11 @@ async fn run_agent(
     println!("  listen      : {}", info.bind_addr);
     println!(
         "  images      : {}",
-        if info.device.supports_images { "enabled" } else { "disabled" }
+        if info.device.supports_images {
+            "enabled"
+        } else {
+            "disabled"
+        }
     );
     println!("  press ctrl+c to exit");
 

@@ -55,7 +55,9 @@ pub fn choose_primary_address(addresses: &[String]) -> Option<String> {
 
     ipv4.sort();
     fallback.sort();
-    ipv4.into_iter().next().or_else(|| fallback.into_iter().next())
+    ipv4.into_iter()
+        .next()
+        .or_else(|| fallback.into_iter().next())
 }
 
 pub fn parse_host_port(input: &str) -> Result<(String, u16)> {

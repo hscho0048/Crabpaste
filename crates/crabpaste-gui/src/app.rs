@@ -1,11 +1,11 @@
 use crate::lang::Lang;
 use crate::tray::TrayHandle;
 use anyhow::Result;
-use crabpaste_core::ClipboardNotification;
 use crabpaste_core::types::{
     DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, PairCodeResponse, TrustedPeer,
 };
 use crabpaste_core::util::now_epoch_s;
+use crabpaste_core::ClipboardNotification;
 use crabpaste_core::{AppRuntime, RunningAgent};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
@@ -56,9 +56,19 @@ fn setup_fonts(ctx: &egui::Context) {
     // Load Malgun Gothic for Korean support on Windows
     #[cfg(target_os = "windows")]
     if let Ok(data) = std::fs::read("C:\\Windows\\Fonts\\malgun.ttf") {
-        fonts.font_data.insert("malgun".to_owned(), egui::FontData::from_owned(data).into());
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("malgun".to_owned());
-        fonts.families.entry(egui::FontFamily::Monospace).or_default().push("malgun".to_owned());
+        fonts
+            .font_data
+            .insert("malgun".to_owned(), egui::FontData::from_owned(data).into());
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .push("malgun".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push("malgun".to_owned());
     }
 
     ctx.set_fonts(fonts);
@@ -387,18 +397,17 @@ impl CrabpasteGuiApp {
             ui.horizontal(|ui| {
                 ui.label(self.lang.lbl_device_name());
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.settings_device_name)
-                        .desired_width(240.0),
+                    egui::TextEdit::singleline(&mut self.settings_device_name).desired_width(240.0),
                 );
             });
             ui.horizontal(|ui| {
                 ui.label(self.lang.lbl_poll_interval_ms());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings_poll_ms)
-                        .desired_width(120.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut self.settings_poll_ms).desired_width(120.0));
             });
-            ui.checkbox(&mut self.settings_allow_images, self.lang.checkbox_enable_images());
+            ui.checkbox(
+                &mut self.settings_allow_images,
+                self.lang.checkbox_enable_images(),
+            );
             if ui.button(self.lang.btn_save_settings()).clicked() {
                 let poll_interval_ms = match self.settings_poll_ms.trim().parse::<u64>() {
                     Ok(value) => value,

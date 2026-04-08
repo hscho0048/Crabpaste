@@ -14,8 +14,9 @@ use tokio::runtime::Runtime;
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("crabpaste=info,crabpaste_core=info")),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("crabpaste=info,crabpaste_core=info")
+            }),
         )
         .with_target(false)
         .compact()
