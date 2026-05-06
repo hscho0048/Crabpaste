@@ -117,6 +117,29 @@ async fn main() -> Result<()> {
                 }
             );
             println!("poll_interval  : {} ms", info.poll_interval_ms);
+            println!(
+                "sharing        : clipboard={}, keyboard={}, mouse={}, paused={}",
+                if info.share_settings.share_clipboard {
+                    "on"
+                } else {
+                    "off"
+                },
+                if info.share_settings.share_keyboard {
+                    "on"
+                } else {
+                    "off"
+                },
+                if info.share_settings.share_mouse {
+                    "on"
+                } else {
+                    "off"
+                },
+                if info.share_settings.pause_all {
+                    "yes"
+                } else {
+                    "no"
+                }
+            );
             Ok(())
         }
         Commands::Devices { local } => {

@@ -1,4 +1,4 @@
-use crate::types::TrustedPeer;
+use crate::types::{ScreenLayout, ShareSettings, TrustedPeer};
 use crate::util::{now_epoch_s, sanitize_dns_label};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -15,6 +15,10 @@ pub struct AppConfig {
     pub listen_port: u16,
     pub poll_interval_ms: u64,
     pub allow_images: bool,
+    #[serde(default)]
+    pub share_settings: ShareSettings,
+    #[serde(default)]
+    pub screen_layouts: Vec<ScreenLayout>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +91,8 @@ pub fn default_state() -> PersistedState {
             listen_port: 45811,
             poll_interval_ms: 600,
             allow_images: true,
+            share_settings: ShareSettings::default(),
+            screen_layouts: Vec::new(),
         },
         trusted_peers: Vec::new(),
         created_at_epoch_s: now,

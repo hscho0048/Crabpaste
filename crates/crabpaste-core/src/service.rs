@@ -3,6 +3,7 @@ use crate::clipboard::{start_worker, ClipboardObserved};
 use crate::config::{load_or_create_state, save_state, PersistedState};
 use crate::discovery::{self, DiscoveryHandle};
 use crate::http_api;
+use crate::input::{self, CapturedInput, InputCaptureHandle};
 use crate::util::now_epoch_s;
 use anyhow::{Context, Result};
 use std::time::Duration;
@@ -25,6 +26,8 @@ pub struct RunningAgent {
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: Option<tokio::task::JoinHandle<()>>,
     clipboard_bridge_task: Option<tokio::task::JoinHandle<()>>,
+    input_capture: Option<InputCaptureHandle>,
+    input_bridge_task: Option<tokio::task::JoinHandle<()>>,
     connector_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -54,6 +57,13 @@ impl RunningAgent {
             handle.abort();
         }
 
+        input::set_remote_control_enabled(false);
+        self.input_capture.take();
+
+        if let Some(handle) = self.input_bridge_task.take() {
+            handle.abort();
+        }
+
         if let Some(handle) = self.connector_task.take() {
             handle.abort();
         }
@@ -71,6 +81,13 @@ impl Drop for RunningAgent {
         }
 
         if let Some(handle) = self.clipboard_bridge_task.take() {
+            handle.abort();
+        }
+
+        input::set_remote_control_enabled(false);
+        self.input_capture.take();
+
+        if let Some(handle) = self.input_bridge_task.take() {
             handle.abort();
         }
 
@@ -95,6 +112,15 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
 
     let runtime = AppRuntime::new(paths, persisted.clone(), clipboard);
     let clipboard_bridge_task = spawn_clipboard_bridge(runtime.clone(), observed_rx);
+    let (input_tx, input_rx) = mpsc::unbounded_channel();
+    let input_capture = match input::start_capture(input_tx) {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::warn!("input capture is disabled: {err:#}");
+            None
+        }
+    };
+    let input_bridge_task = spawn_input_bridge(runtime.clone(), input_rx);
     let discovery = discovery::start(runtime.clone()).await?;
     let connector_task = spawn_connector_loop(runtime.clone());
     let (listen_port, shutdown_tx, server_task) = spawn_http_server(
@@ -111,6 +137,8 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
         shutdown_tx: Some(shutdown_tx),
         server_task: Some(server_task),
         clipboard_bridge_task: Some(clipboard_bridge_task),
+        input_capture,
+        input_bridge_task: Some(input_bridge_task),
         connector_task: Some(connector_task),
     })
 }
@@ -148,11 +176,23 @@ fn spawn_clipboard_bridge(
     })
 }
 
+fn spawn_input_bridge(
+    runtime: AppRuntime,
+    mut input_rx: mpsc::UnboundedReceiver<CapturedInput>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(event) = input_rx.recv().await {
+            runtime.handle_local_input_captured(event).await;
+        }
+    })
+}
+
 fn spawn_connector_loop(runtime: AppRuntime) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         loop {
             interval.tick().await;
+            runtime.send_heartbeats().await;
             for plan in runtime.desired_outbound_plans().await {
                 if !runtime.mark_connecting(&plan.peer_id).await {
                     continue;

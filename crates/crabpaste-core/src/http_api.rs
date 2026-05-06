@@ -1,7 +1,8 @@
 use crate::agent::AppRuntime;
 use crate::types::{
-    GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse, PairRequest,
-    PairResponse, RemovePeerRequest,
+    ControlStatus, GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse,
+    PairRequest, PairResponse, PeerPreferenceUpdate, RemovePeerRequest, SetControlTargetRequest,
+    UpdateScreenLayoutsRequest,
 };
 use axum::extract::{ws::WebSocketUpgrade, Query, State};
 use axum::http::StatusCode;
@@ -29,6 +30,11 @@ pub fn router(runtime: AppRuntime) -> Router {
         .route("/api/info", get(info))
         .route("/api/discovered", get(discovered))
         .route("/api/peers", get(peers))
+        .route("/api/peers/preferences", post(update_peer_preferences))
+        .route("/api/control/status", get(control_status))
+        .route("/api/control/local", post(control_local))
+        .route("/api/control/target", post(control_target))
+        .route("/api/layouts", post(update_screen_layouts))
         .route("/api/pair/code", post(pair_code))
         .route("/api/pair/outbound", post(pair_outbound))
         .route("/api/pair/request", post(pair_request))
@@ -56,6 +62,51 @@ async fn discovered(
 
 async fn peers(State(runtime): State<AppRuntime>) -> ApiResult<Vec<crate::types::TrustedPeer>> {
     Ok(Json(runtime.trusted_peers().await))
+}
+
+async fn control_status(State(runtime): State<AppRuntime>) -> ApiResult<ControlStatus> {
+    Ok(Json(runtime.control_status().await))
+}
+
+async fn control_local(State(runtime): State<AppRuntime>) -> ApiResult<OperationStatus> {
+    runtime
+        .return_control_to_local()
+        .await
+        .map(Json)
+        .map_err(internal_error)
+}
+
+async fn control_target(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<SetControlTargetRequest>,
+) -> ApiResult<OperationStatus> {
+    runtime
+        .set_control_target(&request.device_id)
+        .await
+        .map(Json)
+        .map_err(internal_error)
+}
+
+async fn update_screen_layouts(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<UpdateScreenLayoutsRequest>,
+) -> ApiResult<OperationStatus> {
+    runtime
+        .update_screen_layouts(request.layouts)
+        .await
+        .map(Json)
+        .map_err(internal_error)
+}
+
+async fn update_peer_preferences(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<PeerPreferenceUpdate>,
+) -> ApiResult<OperationStatus> {
+    runtime
+        .update_peer_preferences(request)
+        .await
+        .map(Json)
+        .map_err(internal_error)
 }
 
 async fn pair_code(

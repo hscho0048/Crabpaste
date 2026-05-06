@@ -43,6 +43,48 @@
             <span id="images-thumb" class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"></span>
           </button>
         </div>
+        <div class="border-t border-white/10 pt-6 flex flex-col gap-5">
+          <div class="flex items-center gap-4">
+            <span class="material-symbols-outlined text-primary-container">hub</span>
+            <h3 class="font-headline font-bold text-xl">Sharing</h3>
+          </div>
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <label class="font-medium text-on-surface" for="clipboard-toggle">Clipboard Sharing</label>
+              <p class="text-sm text-slate-400">Send and receive clipboard changes.</p>
+            </div>
+            <button id="clipboard-toggle" class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none">
+              <span id="clipboard-thumb" class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"></span>
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <label class="font-medium text-on-surface" for="keyboard-toggle">Keyboard Sharing</label>
+              <p class="text-sm text-slate-400">Allow keyboard input forwarding when input sharing is active.</p>
+            </div>
+            <button id="keyboard-toggle" class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none">
+              <span id="keyboard-thumb" class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"></span>
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <label class="font-medium text-on-surface" for="mouse-toggle">Mouse Sharing</label>
+              <p class="text-sm text-slate-400">Allow mouse movement and button forwarding when input sharing is active.</p>
+            </div>
+            <button id="mouse-toggle" class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none">
+              <span id="mouse-thumb" class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"></span>
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <label class="font-medium text-on-surface" for="pause-toggle">Pause All Sharing</label>
+              <p class="text-sm text-slate-400">Temporarily stop every sharing channel.</p>
+            </div>
+            <button id="pause-toggle" class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none">
+              <span id="pause-thumb" class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"></span>
+            </button>
+          </div>
+        </div>
         <button id="save-settings" class="py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container">Save Settings</button>
         <p id="save-status" class="text-xs text-slate-400 font-label text-center"></p>
       </div>

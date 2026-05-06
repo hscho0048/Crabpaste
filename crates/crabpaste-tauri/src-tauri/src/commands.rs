@@ -1,7 +1,7 @@
 use crate::AppState;
 use crabpaste_core::types::{
-    DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, OutboundPairRequest, PairCodeResponse,
-    TrustedPeer,
+    ControlStatus, DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, OutboundPairRequest,
+    PairCodeResponse, PeerPreferenceUpdate, PreferenceUpdate, ScreenLayout, TrustedPeer,
 };
 use tauri::State;
 
@@ -58,13 +58,65 @@ pub async fn remove_peer(state: State<'_, AppState>, device_id: String) -> Resul
 #[tauri::command]
 pub async fn update_preferences(
     state: State<'_, AppState>,
-    device_name: Option<String>,
-    poll_interval_ms: Option<u64>,
-    allow_images: Option<bool>,
+    update: PreferenceUpdate,
 ) -> Result<String, String> {
     let status = state
         .runtime
-        .update_local_preferences(device_name, poll_interval_ms, allow_images)
+        .update_local_preferences(update)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(status.message)
+}
+
+#[tauri::command]
+pub async fn get_control_status(state: State<'_, AppState>) -> Result<ControlStatus, String> {
+    Ok(state.runtime.control_status().await)
+}
+
+#[tauri::command]
+pub async fn return_control_to_local(state: State<'_, AppState>) -> Result<String, String> {
+    let status = state
+        .runtime
+        .return_control_to_local()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(status.message)
+}
+
+#[tauri::command]
+pub async fn set_control_target(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<String, String> {
+    let status = state
+        .runtime
+        .set_control_target(&device_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(status.message)
+}
+
+#[tauri::command]
+pub async fn update_screen_layouts(
+    state: State<'_, AppState>,
+    layouts: Vec<ScreenLayout>,
+) -> Result<String, String> {
+    let status = state
+        .runtime
+        .update_screen_layouts(layouts)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(status.message)
+}
+
+#[tauri::command]
+pub async fn update_peer_preferences(
+    state: State<'_, AppState>,
+    update: PeerPreferenceUpdate,
+) -> Result<String, String> {
+    let status = state
+        .runtime
+        .update_peer_preferences(update)
         .await
         .map_err(|e| e.to_string())?;
     Ok(status.message)

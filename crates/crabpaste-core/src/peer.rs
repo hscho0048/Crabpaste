@@ -145,6 +145,14 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
         WsEnvelope::Clipboard { message } => {
             runtime.handle_received_clipboard(peer_id, message).await?;
         }
+        WsEnvelope::Input { packet } => {
+            runtime.handle_received_input(peer_id, packet).await?;
+        }
+        WsEnvelope::SecureInput { packet } => {
+            runtime
+                .handle_received_secure_input(peer_id, packet)
+                .await?;
+        }
         WsEnvelope::Ping { ts } => {
             let _ = runtime.send_to_peer(peer_id, WsEnvelope::Pong { ts }).await;
         }

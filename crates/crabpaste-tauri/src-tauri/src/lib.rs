@@ -40,6 +40,11 @@ pub fn run() {
             commands::pair_outbound,
             commands::remove_peer,
             commands::update_preferences,
+            commands::get_control_status,
+            commands::return_control_to_local,
+            commands::set_control_target,
+            commands::update_screen_layouts,
+            commands::update_peer_preferences,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

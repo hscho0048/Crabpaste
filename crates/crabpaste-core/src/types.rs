@@ -3,6 +3,99 @@ use serde::{Deserialize, Serialize};
 pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareSettings {
+    pub share_clipboard: bool,
+    pub share_keyboard: bool,
+    pub share_mouse: bool,
+    pub pause_all: bool,
+}
+
+impl Default for ShareSettings {
+    fn default() -> Self {
+        Self {
+            share_clipboard: true,
+            share_keyboard: false,
+            share_mouse: false,
+            pause_all: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferenceUpdate {
+    pub device_name: Option<String>,
+    pub poll_interval_ms: Option<u64>,
+    pub allow_images: Option<bool>,
+    pub share_clipboard: Option<bool>,
+    pub share_keyboard: Option<bool>,
+    pub share_mouse: Option<bool>,
+    pub pause_all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerPreferenceUpdate {
+    pub device_id: String,
+    pub share_clipboard: Option<bool>,
+    pub share_keyboard: Option<bool>,
+    pub share_mouse: Option<bool>,
+    pub pause_all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenPosition {
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenLayout {
+    pub device_id: String,
+    pub device_name: String,
+    pub position: ScreenPosition,
+    pub width: u32,
+    pub height: u32,
+    pub dpi_scale: f32,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ControlState {
+    Local,
+    Remote { client_id: String },
+}
+
+impl Default for ControlState {
+    fn default() -> Self {
+        Self::Local
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlStatus {
+    pub state: ControlState,
+    pub active_client_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetControlTargetRequest {
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScreenLayoutsRequest {
+    pub layouts: Vec<ScreenLayout>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceCard {
     pub device_id: String,
     pub device_name: String,
@@ -22,6 +115,8 @@ pub struct TrustedPeer {
     pub outbound_token: String,
     pub expected_inbound_token: String,
     pub paired_at_epoch_s: u64,
+    #[serde(default)]
+    pub share_settings: ShareSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,10 +196,62 @@ pub struct ClipboardMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Extra1,
+    Extra2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InputEvent {
+    KeyDown { key: String },
+    KeyUp { key: String },
+    MouseMove { dx: i32, dy: i32 },
+    MouseButtonDown { button: MouseButton },
+    MouseButtonUp { button: MouseButton },
+    MouseWheel { delta_x: i32, delta_y: i32 },
+}
+
+impl InputEvent {
+    pub fn is_keyboard(&self) -> bool {
+        matches!(self, Self::KeyDown { .. } | Self::KeyUp { .. })
+    }
+
+    pub fn is_mouse(&self) -> bool {
+        !self.is_keyboard()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputPacket {
+    pub source_device_id: String,
+    pub target_device_id: String,
+    pub event: InputEvent,
+    pub sequence: u64,
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecureInputPacket {
+    pub source_device_id: String,
+    pub target_device_id: String,
+    pub sequence: u64,
+    pub timestamp: u64,
+    pub nonce_base64: String,
+    pub ciphertext_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEnvelope {
     Hello { device: DeviceCard },
     Clipboard { message: ClipboardMessage },
+    Input { packet: InputPacket },
+    SecureInput { packet: SecureInputPacket },
     Ping { ts: u64 },
     Pong { ts: u64 },
     Unpair,
@@ -115,4 +262,46 @@ pub struct LocalAgentInfo {
     pub device: DeviceCard,
     pub bind_addr: String,
     pub poll_interval_ms: u64,
+    pub share_settings: ShareSettings,
+    pub control_status: ControlStatus,
+    pub screen_layouts: Vec<ScreenLayout>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InputEvent, PreferenceUpdate};
+    use serde_json::json;
+
+    #[test]
+    fn preference_update_accepts_camel_case_fields() {
+        let update: PreferenceUpdate = serde_json::from_value(json!({
+            "deviceName": "Desk",
+            "pollIntervalMs": 250,
+            "allowImages": false,
+            "shareClipboard": false,
+            "shareKeyboard": true,
+            "shareMouse": true,
+            "pauseAll": true
+        }))
+        .expect("preference update should deserialize");
+
+        assert_eq!(update.device_name.as_deref(), Some("Desk"));
+        assert_eq!(update.poll_interval_ms, Some(250));
+        assert_eq!(update.allow_images, Some(false));
+        assert_eq!(update.share_clipboard, Some(false));
+        assert_eq!(update.share_keyboard, Some(true));
+        assert_eq!(update.share_mouse, Some(true));
+        assert_eq!(update.pause_all, Some(true));
+    }
+
+    #[test]
+    fn input_event_reports_keyboard_or_mouse_category() {
+        assert!(InputEvent::KeyDown { key: "A".into() }.is_keyboard());
+        assert!(!InputEvent::MouseMove { dx: 1, dy: 0 }.is_keyboard());
+        assert!(InputEvent::MouseWheel {
+            delta_x: 0,
+            delta_y: -1
+        }
+        .is_mouse());
+    }
 }

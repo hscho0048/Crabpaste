@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod config;
 pub mod discovery;
 pub mod http_api;
+pub mod input;
 pub mod peer;
 pub mod service;
 pub mod types;

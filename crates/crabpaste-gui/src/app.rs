@@ -2,7 +2,8 @@ use crate::lang::Lang;
 use crate::tray::TrayHandle;
 use anyhow::Result;
 use crabpaste_core::types::{
-    DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, PairCodeResponse, TrustedPeer,
+    DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, PairCodeResponse, PreferenceUpdate,
+    TrustedPeer,
 };
 use crabpaste_core::util::now_epoch_s;
 use crabpaste_core::ClipboardNotification;
@@ -25,7 +26,7 @@ struct UiSnapshot {
 }
 
 enum AppEvent {
-    Snapshot(UiSnapshot),
+    Snapshot(Box<UiSnapshot>),
     Status(String),
 }
 
@@ -155,7 +156,7 @@ impl CrabpasteGuiApp {
                             self.settings_initialized = true;
                         }
                     }
-                    self.snapshot = snapshot;
+                    self.snapshot = *snapshot;
                 }
                 AppEvent::Status(message) => self.push_log(message),
             }
@@ -186,7 +187,7 @@ impl CrabpasteGuiApp {
             };
             let _ = tx.send(AppEvent::Status(message));
             let snapshot = collect_snapshot(runtime).await;
-            let _ = tx.send(AppEvent::Snapshot(snapshot));
+            let _ = tx.send(AppEvent::Snapshot(Box::new(snapshot)));
             ctx.request_repaint();
         });
     }
@@ -423,11 +424,12 @@ impl CrabpasteGuiApp {
                 let runtime = self.runtime.clone();
                 self.spawn_result_action(ctx, async move {
                     let status = runtime
-                        .update_local_preferences(
-                            Some(device_name),
-                            Some(poll_interval_ms),
-                            Some(allow_images),
-                        )
+                        .update_local_preferences(PreferenceUpdate {
+                            device_name: Some(device_name),
+                            poll_interval_ms: Some(poll_interval_ms),
+                            allow_images: Some(allow_images),
+                            ..PreferenceUpdate::default()
+                        })
                         .await?;
                     Ok(status.message)
                 });
@@ -511,7 +513,7 @@ fn spawn_snapshot_loop(
         loop {
             interval.tick().await;
             let snapshot = collect_snapshot(runtime.clone()).await;
-            let _ = tx.send(AppEvent::Snapshot(snapshot));
+            let _ = tx.send(AppEvent::Snapshot(Box::new(snapshot)));
             ctx.request_repaint();
         }
     });
@@ -525,7 +527,7 @@ fn spawn_snapshot_once(
 ) {
     handle.spawn(async move {
         let snapshot = collect_snapshot(runtime).await;
-        let _ = tx.send(AppEvent::Snapshot(snapshot));
+        let _ = tx.send(AppEvent::Snapshot(Box::new(snapshot)));
         ctx.request_repaint();
     });
 }
