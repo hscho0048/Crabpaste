@@ -1,85 +1,114 @@
-# Crabpaste (🦀📋)
+# Crabpaste
 
-Crabpaste는 동일한 로컬 네트워크(LAN)에 있는 장치들 간에 클립보드를 실시간으로 동기화하는 **Rust 기반의 오픈 소스 솔루션**입니다.
+Crabpaste는 같은 LAN에 있는 신뢰된 기기 사이에서 클립보드, 마우스, 키보드 입력을 공유하는 Rust/Tauri 데스크톱 앱입니다.
 
-강력한 Rust 생태계를 활용하여 안전하고 빠르며, 중앙 서버 없이 장치 간 직접 연결(P2P) 방식으로 동작합니다. 사용자가 명시적으로 페어링한 장치 사이에서만 데이터를 교환하므로 보안성이 높습니다.
+현재 제품 방향은 Tauri 앱 중심입니다. `crabpaste-core`는 기기 탐색, 페어링, 클립보드 동기화, 입력 라우팅, 로컬 HTTP/WebSocket 에이전트를 담당하고, Tauri 앱은 Windows 배포용 사용자 인터페이스를 제공합니다.
 
-## 🚀 주요 특징
+## 주요 기능
 
-- **mDNS 기반 자동 탐색**: 같은 네트워크에 있는 장치를 설정 없이 자동으로 찾아냅니다. (`mdns-sd`)
-- **P2P 클립보드 동기화**: WebSocket을 통해 텍스트와 이미지 데이터를 실시간으로 전송합니다. (`axum`, `tokio-tungstenite`)
-- **보안 페어링**: 6자리 핀코드를 통한 명시적 장치 연결을 지원합니다.
-- **다양한 인터페이스**: CLI, Native GUI(egui), Modern Web UI(Tauri) 중 원하는 방식을 선택할 수 있습니다.
-- **크로스 플랫폼**: Windows, Linux, macOS 등 주요 운영체제를 지원합니다.
+- mDNS 기반 LAN 기기 자동 탐색
+- 페어링 코드 기반 신뢰 기기 등록
+- 텍스트 및 PNG 이미지 클립보드 공유
+- Screen Layout에서 지정한 방향으로 마우스/키보드 제어 이동
+- Windows `SendInput` 기반 키보드/마우스 입력 주입
+- 페어링된 기기 간 입력 패킷 암호화
+- Devices, Screen Layout, Sharing, Security 화면을 포함한 Tauri UI
+- Windows MSI 패키징
 
-## 📂 프로젝트 구조 (Workspace)
+## Windows 권한 안내
 
-본 프로젝트는 Rust의 Workspace 기능을 활용하여 모듈별로 분리되어 있습니다.
+Windows는 낮은 권한의 앱이 높은 권한의 창에 키보드 입력을 주입하는 것을 막습니다. 안정적인 키보드 공유를 위해 Crabpaste Windows 빌드는 관리자 권한을 요청하는 매니페스트를 포함합니다.
 
-- **`crabpaste-core`**: 비즈니스 로직의 핵심입니다. mDNS 탐색, HTTP API 서버, 클립보드 감시 및 동기화 엔진을 포함하며 라이브러리 형태로 제공됩니다.
-- **`crabpaste-cli`**: 터미널에서 Crabpaste를 제어하거나 헤드리스(Headless) 서버로 실행할 수 있는 명령줄 도구입니다.
-- **`crabpaste-gui`**: `egui/eframe`을 사용한 초경량 네이티브 GUI 앱입니다. 리소스 소모가 매우 적습니다.
-- **`crabpaste-tauri`**: `Tauri` 프레임워크 기반의 현대적인 UI 앱입니다.
+앱 실행 시 UAC 확인창을 승인해야 합니다. 두 기기 모두 같은 최신 빌드를 실행하는 것을 권장합니다.
 
-## 🛠️ 시작하기
+## 저장소 구조
 
-### 사전 준비
-- [Rust](https://rustup.rs/) (v1.88 이상 권장)
-
-### 전체 빌드
-```bash
-cargo build --release
+```text
+crates/
+  crabpaste-core/        에이전트, 탐색, 페어링, 클립보드, 입력 공유 핵심 로직
+  crabpaste-tauri/       Tauri 데스크톱 앱과 웹 UI
+  crabpaste-cli/         CLI 및 디버그 클라이언트
+  crabpaste-gui/         레거시 egui GUI
+packaging/              설치 패키지 관련 파일
+scripts/                빌드 보조 스크립트
 ```
 
-### 개별 구성 요소 실행
+## 요구 사항
 
-#### 1. CLI 에이전트 실행 (Headless)
-에이전트를 백그라운드에서 실행해두고 클립보드 동기화 기능을 활성화합니다.
-```bash
-cargo run -p crabpaste-cli -- run
+- `rust-toolchain.toml`에 명시된 Rust toolchain
+- Windows 빌드용 MSVC toolchain
+- Cargo에서 실행 가능한 Tauri CLI
+
+필요한 Windows 타깃 설치:
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+rustup target add aarch64-pc-windows-msvc
 ```
 
-#### 2. Native GUI 실행 (egui)
-시스템 트레이 중심의 가벼운 GUI를 선호할 때 사용합니다.
-```bash
-cargo run -p crabpaste-gui --release
+## 개발 실행
+
+Tauri 앱 실행:
+
+```powershell
+cd C:\Users\choho\Crabpaste\crates\crabpaste-tauri\src-tauri
+cargo tauri dev
 ```
 
-#### 3. Tauri App 실행 (WebView)
-현대적인 UI 환경이 필요할 때 사용합니다.
-```bash
-cargo run -p crabpaste-tauri --release
+저장소 루트에서 기본 검증:
+
+```powershell
+cd C:\Users\choho\Crabpaste
+cargo fmt --all
+cargo check --workspace
+cargo test -p crabpaste-core
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-## ⌨️ CLI 제어 (crabpastectl)
+## 빌드
 
-실행 중인 에이전트의 상태를 확인하거나 페어링을 관리합니다.
+Windows x64 MSI:
 
-```bash
-# 로컬 에이전트 정보 확인
-cargo run -p crabpaste-cli -- info
-
-# 주변 탐색된 장치 목록 보기
-cargo run -p crabpaste-cli -- devices
-
-# 페어링된 장치 목록 보기
-cargo run -p crabpaste-cli -- peers
-
-# 페어링 코드 생성 (다른 장치에서 나를 등록할 때)
-cargo run -p crabpaste-cli -- pairing-code
-
-# 다른 장치와 페어링 시도
-cargo run -p crabpaste-cli -- pair <target_addr> <code>
+```powershell
+cd C:\Users\choho\Crabpaste\crates\crabpaste-tauri\src-tauri
+cargo tauri build --target x86_64-pc-windows-msvc
 ```
 
-## ⚙️ 설정 및 데이터 저장 위치
+Windows ARM64 MSI:
 
-장치 식별값(ID), 이름, 페어링 목록 등은 로컬에 JSON 형태로 저장됩니다.
+```powershell
+cd C:\Users\choho\Crabpaste\crates\crabpaste-tauri\src-tauri
+cargo tauri build --target aarch64-pc-windows-msvc
+```
 
-- **Windows**: `%APPDATA%\crabpaste\crabpaste\state.json`
-- **Linux**: `~/.config/crabpaste/state.json`
+## 로컬 디버그 API
 
-## ⚖️ 라이선스
+내장 에이전트는 기본적으로 `45811` 포트를 사용합니다.
 
-이 프로젝트는 [MIT 라이선스](./LICENSE)를 따릅니다.
-추가적인 법적 고지사항은 [LEGAL.md](./LEGAL.md) 및 [PRIVACY.md](./PRIVACY.md)를 참고하세요.
+입력 공유 상태 확인:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:45811/api/debug/input | ConvertTo-Json -Depth 8
+```
+
+현재 PC에 테스트 키 입력 주입:
+
+```powershell
+Invoke-RestMethod `
+  -Method Post `
+  -Uri http://127.0.0.1:45811/api/debug/input/key `
+  -ContentType "application/json" `
+  -Body '{"key":"A","delayMs":3000}'
+```
+
+## 데이터 위치
+
+Windows 로컬 상태 파일:
+
+```text
+%APPDATA%\crabpaste\crabpaste\config\state.json
+```
+
+## 라이선스
+
+Crabpaste는 MIT License를 따릅니다. 자세한 내용은 `LICENSE`, `LEGAL.md`, `PRIVACY.md`, `THIRD_PARTY_LICENSES.md`, `THIRD_PARTY_NOTICES.md`를 확인하세요.

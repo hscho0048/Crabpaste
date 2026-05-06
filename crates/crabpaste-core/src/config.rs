@@ -18,6 +18,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub share_settings: ShareSettings,
     #[serde(default)]
+    pub share_settings_updated_at_epoch_s: u64,
+    #[serde(default)]
     pub screen_layouts: Vec<ScreenLayout>,
 }
 
@@ -56,6 +58,10 @@ pub fn load_or_create_state() -> Result<(AppPaths, PersistedState)> {
             .with_context(|| format!("failed to read {}", paths.state_file.display()))?;
         let mut state: PersistedState = serde_json::from_str(&contents)
             .with_context(|| format!("failed to parse {}", paths.state_file.display()))?;
+        if state.config.share_settings_updated_at_epoch_s == 0 {
+            state.config.share_settings_updated_at_epoch_s =
+                state.updated_at_epoch_s.max(state.created_at_epoch_s);
+        }
         state.updated_at_epoch_s = now_epoch_s();
         return Ok((paths, state));
     }
@@ -92,6 +98,7 @@ pub fn default_state() -> PersistedState {
             poll_interval_ms: 600,
             allow_images: true,
             share_settings: ShareSettings::default(),
+            share_settings_updated_at_epoch_s: now,
             screen_layouts: Vec::new(),
         },
         trusted_peers: Vec::new(),

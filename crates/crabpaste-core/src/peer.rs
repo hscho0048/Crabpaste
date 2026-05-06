@@ -153,6 +153,24 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
                 .handle_received_secure_input(peer_id, packet)
                 .await?;
         }
+        WsEnvelope::ControlHandoff {
+            source_device_id,
+            target_device_id,
+            boundary,
+        } => {
+            runtime
+                .handle_control_handoff(peer_id, source_device_id, target_device_id, boundary)
+                .await?;
+        }
+        WsEnvelope::ControlReturn {
+            source_device_id,
+            target_device_id,
+            boundary,
+        } => {
+            runtime
+                .handle_control_return(peer_id, source_device_id, target_device_id, boundary)
+                .await?;
+        }
         WsEnvelope::Ping { ts } => {
             let _ = runtime.send_to_peer(peer_id, WsEnvelope::Pong { ts }).await;
         }

@@ -1,76 +1,71 @@
 <!DOCTYPE html>
-<html class="dark" lang="en">
+<html lang="en">
 <head>
-<meta charset="utf-8"/>
-<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>Crabpaste | Devices</title>
-<script src="assets/tailwind-config.js"></script>
-<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet"/>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-<link href="assets/common.css" rel="stylesheet"/>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Crabpaste | Devices</title>
+  <link href="assets/common.css" rel="stylesheet"/>
 </head>
-<body class="bg-background text-on-background font-body selection:bg-primary-container/30 min-h-screen overflow-hidden">
+<body>
 <div id="app-shell"></div>
-<main data-app-main class="pt-14 pb-20 flex min-h-screen">
-  <section class="flex-1 ml-0 md:ml-64 p-8 overflow-y-auto custom-scrollbar">
-    <div class="max-w-4xl mx-auto mb-8">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
-        Paired Devices
-        <span class="h-px flex-1 bg-outline-variant/30"></span>
-      </h2>
-      <div id="paired-devices" class="space-y-3">
-        <p class="text-slate-500 text-sm font-label">Loading...</p>
+<main data-app-main class="shell">
+  <section class="content scrollbar">
+    <div class="content-inner">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Devices</h1>
+          <p class="page-meta">Trusted LAN devices and nearby discovery.</p>
+        </div>
+        <div class="button-row">
+          <button id="refresh-devices" class="button">Refresh</button>
+          <button id="open-pair" class="button primary">Pair device</button>
+        </div>
       </div>
-    </div>
-    <div class="max-w-4xl mx-auto">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
-        Discovered Nearby
-        <span class="h-px flex-1 bg-outline-variant/30"></span>
-        <button id="refresh-devices" class="text-primary hover:text-primary-container transition-colors">
-          <span class="material-symbols-outlined text-sm">refresh</span>
-        </button>
-      </h2>
-      <div id="discovered-devices" class="space-y-3">
-        <p class="text-slate-500 text-sm font-label">Scanning...</p>
-      </div>
+
+      <section>
+        <h2 class="section-heading">Trusted devices</h2>
+        <div id="paired-devices" class="grid"></div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-heading">Nearby devices</h2>
+        <div id="discovered-devices" class="grid"></div>
+      </section>
     </div>
   </section>
 </main>
-<div id="pair-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-  <div class="glass-card rounded-2xl p-8 w-full max-w-md border border-white/10">
-    <h2 class="font-headline font-bold text-xl text-on-surface mb-6">Pair New Device</h2>
-    <div class="mb-6">
-      <p class="text-sm text-slate-400 mb-3">Generate a pairing code on this device, then enter it on the other device.</p>
-      <button id="generate-code" class="w-full py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container">
-        Generate Pairing Code
-      </button>
-      <div id="pair-code-display" class="hidden mt-4 p-4 bg-surface-container rounded-xl border border-primary/20 text-center">
-        <p class="text-[10px] text-slate-400 font-label uppercase tracking-widest mb-1">Pairing Code</p>
-        <p class="text-3xl font-headline font-bold text-primary tracking-widest" id="pair-code-text"></p>
-        <p class="text-[10px] text-slate-500 font-label mt-2" id="pair-code-expiry"></p>
+
+<div id="pair-modal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <h2 class="modal-title">Pair device</h2>
+    <div class="grid">
+      <button id="generate-code" class="button primary">Generate code</button>
+      <div id="pair-code-display" class="tool-panel hidden" style="padding: 16px; text-align: center;">
+        <p class="eyebrow">Pairing code</p>
+        <p class="mono" id="pair-code-text" style="font-size: 32px; font-weight: 800; margin: 8px 0;"></p>
+        <p class="status-line" id="pair-code-expiry"></p>
       </div>
+      <div class="field">
+        <label for="my-address">My address</label>
+        <input id="my-address" class="input mono" readonly/>
+      </div>
+      <div class="field">
+        <label for="pair-target">Target</label>
+        <input id="pair-target" class="input" type="text" placeholder="IP:port or device name"/>
+      </div>
+      <div class="field">
+        <label for="pair-code-input">Code</label>
+        <input id="pair-code-input" class="input" type="text" placeholder="6 digits"/>
+      </div>
+      <div class="button-row">
+        <button id="do-pair" class="button primary">Pair</button>
+        <button id="close-pair-modal" class="button ghost">Close</button>
+      </div>
+      <p id="pair-status" class="status-line"></p>
     </div>
-    <div class="border-t border-white/5 pt-6">
-      <p class="text-sm text-slate-400 mb-3">Or enter the code shown on the other device.</p>
-      <div class="mb-4 p-3 bg-surface-container rounded-xl border border-white/5">
-        <p class="text-[10px] text-slate-500 font-label uppercase tracking-widest mb-1">My Address (share this)</p>
-        <p class="text-sm font-mono text-primary font-bold" id="my-address">Loading...</p>
-      </div>
-      <div class="flex gap-2 mb-2">
-        <input id="pair-target" type="text" placeholder="IP:port or device name" class="flex-1 bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface focus:ring-1 focus:ring-primary-container outline-none"/>
-      </div>
-      <div class="flex gap-2">
-        <input id="pair-code-input" type="text" placeholder="Pairing code" class="flex-1 bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface focus:ring-1 focus:ring-primary-container outline-none"/>
-        <button id="do-pair" class="px-4 py-2 primary-gradient rounded-lg font-label text-xs font-bold text-on-primary-container">Pair</button>
-      </div>
-      <p id="pair-status" class="text-xs mt-2 text-slate-400 font-label"></p>
-    </div>
-    <button id="close-pair-modal" class="mt-6 w-full py-2 text-slate-500 hover:text-slate-300 font-label text-xs uppercase tracking-widest transition-colors">
-      Close
-    </button>
   </div>
 </div>
+
 <script src="assets/shell.js"></script>
 <script src="assets/device-page.js"></script>
 </body>

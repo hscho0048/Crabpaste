@@ -1,57 +1,120 @@
 (() => {
-  const { $, initShell, invoke, loadSidebarDeviceName } = window.CrabpasteUI;
+  const {
+    $,
+    channelPill,
+    controlLabel,
+    escapeHtml,
+    initShell,
+    invoke,
+    loadShellStatus,
+    renderToggle,
+    setToggle,
+    shareSettings
+  } = window.CrabpasteUI;
+
   let allowImages = true;
-  const shareSettings = {
+  const sharing = {
+    pauseAll: false,
     shareClipboard: true,
     shareKeyboard: false,
-    shareMouse: false,
-    pauseAll: false
+    shareMouse: false
   };
+  let dirty = false;
 
-  initShell({ activePage: "settings", footer: "running" });
+  initShell({ activePage: "settings" });
 
-  async function loadSettings() {
+  async function loadSettings({ force = false } = {}) {
+    if (dirty && !force) return;
+
     try {
       const info = await invoke("get_info");
       $("device-name").value = info.device.device_name;
       $("poll-ms").value = info.poll_interval_ms;
       $("bind-addr").textContent = info.bind_addr;
       $("device-id").textContent = info.device.device_id;
+      $("control-state").textContent = controlLabel(info.control_status);
       allowImages = info.device.supports_images;
-      const savedShareSettings = info.share_settings ?? {};
-      shareSettings.shareClipboard = savedShareSettings.share_clipboard ?? true;
-      shareSettings.shareKeyboard = savedShareSettings.share_keyboard ?? false;
-      shareSettings.shareMouse = savedShareSettings.share_mouse ?? false;
-      shareSettings.pauseAll = savedShareSettings.pause_all ?? false;
-      updateToggles();
+      Object.assign(sharing, shareSettings(info.share_settings));
+      renderToggles();
+      renderSummary();
     } catch (error) {
       console.error(error);
+      $("save-status").textContent = "Failed to load settings.";
     }
   }
 
-  function updateToggle(id, enabled) {
-    const toggle = $(`${id}-toggle`);
-    const thumb = $(`${id}-thumb`);
-    toggle.className = `relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${enabled ? "bg-primary-container" : "bg-surface-container-highest"}`;
-    thumb.className = `inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${enabled ? "translate-x-6" : "translate-x-1"}`;
+  function renderToggles() {
+    $("sharing-toggles").innerHTML = [
+      row("pauseAll", "Pause all", sharing.pauseAll),
+      row("shareClipboard", "Clipboard", sharing.shareClipboard),
+      row("shareKeyboard", "Keyboard", sharing.shareKeyboard),
+      row("shareMouse", "Mouse", sharing.shareMouse),
+      row("allowImages", "Clipboard images", allowImages)
+    ].join("");
   }
 
-  function updateToggles() {
-    updateToggle("images", allowImages);
-    updateToggle("clipboard", shareSettings.shareClipboard);
-    updateToggle("keyboard", shareSettings.shareKeyboard);
-    updateToggle("mouse", shareSettings.shareMouse);
-    updateToggle("pause", shareSettings.pauseAll);
+  function row(key, label, enabled) {
+    return `
+      <div class="toggle-row">
+        <div>
+          <p class="toggle-title">${escapeHtml(label)}</p>
+          <p class="toggle-copy">${copyFor(key)}</p>
+        </div>
+        ${renderToggle(`setting-${key}`, enabled)}
+      </div>`;
   }
 
-  function toggleImages() {
-    allowImages = !allowImages;
-    updateToggles();
+  function copyFor(key) {
+    const copy = {
+      pauseAll: "Immediately stops sharing and releases remote control.",
+      shareClipboard: "Text and image clipboard events.",
+      shareKeyboard: "Key down and key up events.",
+      shareMouse: "Mouse movement, buttons, and wheel.",
+      allowImages: "PNG clipboard images."
+    };
+    return copy[key];
   }
 
-  function toggleShareSetting(key) {
-    shareSettings[key] = !shareSettings[key];
-    updateToggles();
+  function renderSummary() {
+    $("channel-summary").innerHTML = [
+      channelPill("Clipboard", sharing.shareClipboard),
+      channelPill("Keyboard", sharing.shareKeyboard),
+      channelPill("Mouse", sharing.shareMouse),
+      channelPill("Images", allowImages),
+      channelPill("Paused", sharing.pauseAll)
+    ].join("");
+  }
+
+  function toggleSetting(toggle) {
+    const key = toggle.id.replace("setting-", "");
+    const enabled = toggle.getAttribute("aria-pressed") === "true";
+    if (key === "allowImages") {
+      allowImages = !enabled;
+    } else {
+      sharing[key] = !enabled;
+    }
+    setToggle(toggle.id, !enabled);
+    renderSummary();
+    saveToggleSetting(key);
+  }
+
+  async function saveToggleSetting(key) {
+    const update = {};
+    if (key === "allowImages") {
+      update.allowImages = allowImages;
+    } else {
+      update[key] = sharing[key];
+    }
+
+    $("save-status").textContent = "Applying...";
+    try {
+      await invoke("update_preferences", { update });
+      $("save-status").textContent = "Applied.";
+      await loadShellStatus();
+    } catch (error) {
+      $("save-status").textContent = `Failed: ${error}`;
+      await loadSettings({ force: true });
+    }
   }
 
   async function saveSettings() {
@@ -76,25 +139,39 @@
           deviceName: name,
           pollIntervalMs: pollMs,
           allowImages,
-          ...shareSettings
+          ...sharing
         }
       });
-      await loadSidebarDeviceName();
-      status.textContent = "Saved!";
-      setTimeout(() => {
-        status.textContent = "";
-      }, 2000);
+      dirty = false;
+      status.textContent = "Saved.";
+      await Promise.all([loadSettings({ force: true }), loadShellStatus()]);
     } catch (error) {
       status.textContent = `Failed: ${error}`;
     }
   }
 
-  $("images-toggle").addEventListener("click", toggleImages);
-  $("clipboard-toggle").addEventListener("click", () => toggleShareSetting("shareClipboard"));
-  $("keyboard-toggle").addEventListener("click", () => toggleShareSetting("shareKeyboard"));
-  $("mouse-toggle").addEventListener("click", () => toggleShareSetting("shareMouse"));
-  $("pause-toggle").addEventListener("click", () => toggleShareSetting("pauseAll"));
-  $("save-settings").addEventListener("click", saveSettings);
+  async function returnLocal() {
+    try {
+      await invoke("return_control_to_local");
+      await Promise.all([loadSettings(), loadShellStatus()]);
+    } catch (error) {
+      $("save-status").textContent = `Failed: ${error}`;
+    }
+  }
 
-  loadSettings();
+  document.addEventListener("click", (event) => {
+    const toggle = event.target.closest(".toggle[id^='setting-']");
+    if (toggle) toggleSetting(toggle);
+  });
+  ["device-name", "poll-ms"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      dirty = true;
+    });
+  });
+
+  $("save-settings").addEventListener("click", saveSettings);
+  $("return-local").addEventListener("click", returnLocal);
+
+  loadSettings({ force: true });
+  setInterval(loadSettings, 3000);
 })();

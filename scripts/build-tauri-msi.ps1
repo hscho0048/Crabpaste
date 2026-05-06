@@ -23,7 +23,14 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "Rust toolchain (cargo) is required to build the MSI."
 }
 
-if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
+$hasTauriCli = $false
+if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
+    $hasTauriCli = $true
+} else {
+    & cargo tauri --version 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $hasTauriCli = $true }
+}
+if (-not $hasTauriCli) {
     throw "Tauri CLI (cargo-tauri) is required to build the MSI."
 }
 

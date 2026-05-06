@@ -7,26 +7,35 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4,
-    VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12,
+    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LEFT, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
+};
+use windows_sys::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-    SM_CXSCREEN, SM_CYSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
-    WM_XBUTTONUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetMessageW, GetSystemMetrics, PostThreadMessageW, RegisterClassW, SetCursorPos,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG,
+    MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_INPUT, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
+const LLKHF_EXTENDED: u32 = 0x01;
 const LLKHF_INJECTED: u32 = 0x10;
 const LLMHF_INJECTED: u32 = 0x01;
 const VK_LCONTROL_CODE: u16 = 0xA2;
@@ -37,6 +46,14 @@ const VK_RWIN_CODE: u16 = 0x5C;
 const VK_SNAPSHOT_CODE: u16 = 0x2C;
 const VK_HANGUL_CODE: u16 = 0x15;
 const VK_HANJA_CODE: u16 = 0x19;
+const RAW_MOUSE_USAGE_PAGE: u16 = 0x01;
+const RAW_MOUSE_USAGE: u16 = 0x02;
+const RAW_KEYBOARD_USAGE_PAGE: u16 = 0x01;
+const RAW_KEYBOARD_USAGE: u16 = 0x06;
+const USE_RAW_MOUSE_MOVE: bool = false;
+const USE_RAW_KEYBOARD_CAPTURE: bool = false;
+const RI_KEY_BREAK: u16 = 0x0001;
+const RI_KEY_E0: u16 = 0x0002;
 const XBUTTON1_DATA: u32 = 0x0001;
 const XBUTTON2_DATA: u32 = 0x0002;
 
@@ -50,6 +67,8 @@ struct CaptureState {
     alt_down: AtomicBool,
     shift_down: AtomicBool,
     win_down: AtomicBool,
+    raw_mouse_available: AtomicBool,
+    raw_keyboard_available: AtomicBool,
     last_mouse_position: Mutex<Option<MousePosition>>,
 }
 
@@ -63,6 +82,8 @@ impl CaptureState {
             alt_down: AtomicBool::new(false),
             shift_down: AtomicBool::new(false),
             win_down: AtomicBool::new(false),
+            raw_mouse_available: AtomicBool::new(false),
+            raw_keyboard_available: AtomicBool::new(false),
             last_mouse_position: Mutex::new(None),
         }
     }
@@ -92,6 +113,41 @@ impl CaptureState {
 
     fn should_block_mouse(&self) -> bool {
         self.block_mouse.load(Ordering::Relaxed)
+    }
+
+    fn raw_mouse_available(&self) -> bool {
+        self.raw_mouse_available.load(Ordering::Relaxed)
+    }
+
+    fn set_raw_mouse_available(&self, available: bool) {
+        self.raw_mouse_available.store(available, Ordering::Relaxed);
+    }
+
+    fn set_raw_keyboard_available(&self, available: bool) {
+        self.raw_keyboard_available
+            .store(available, Ordering::Relaxed);
+    }
+
+    fn set_mouse_reference(&self, position: Option<MousePosition>) {
+        if let Ok(mut guard) = self.last_mouse_position.lock() {
+            *guard = position;
+        }
+    }
+
+    fn mouse_reference(&self) -> Option<MousePosition> {
+        self.last_mouse_position
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+    }
+
+    fn recenter_mouse_reference(&self) {
+        if let Some(center) = screen_center_position() {
+            self.set_mouse_reference(Some(center));
+            unsafe {
+                let _ = SetCursorPos(center.x, center.y);
+            }
+        }
     }
 }
 
@@ -127,6 +183,23 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
         .name("crabpaste-input-capture".to_string())
         .spawn(move || {
             let thread_id = unsafe { GetCurrentThreadId() };
+            let raw_input_window = match create_raw_input_window() {
+                Ok(hwnd) => {
+                    let state = CAPTURE.get_or_init(CaptureState::new);
+                    state.set_raw_mouse_available(true);
+                    state.set_raw_keyboard_available(USE_RAW_KEYBOARD_CAPTURE);
+                    Some(hwnd)
+                }
+                Err(err) => {
+                    let state = CAPTURE.get_or_init(CaptureState::new);
+                    state.set_raw_mouse_available(false);
+                    state.set_raw_keyboard_available(false);
+                    tracing::warn!(
+                        "Raw Input capture is unavailable, using hook fallback: {err:#}"
+                    );
+                    None
+                }
+            };
             let keyboard_hook = unsafe {
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), std::ptr::null_mut(), 0)
             };
@@ -143,6 +216,11 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                 if !mouse_hook.is_null() {
                     unsafe {
                         let _ = UnhookWindowsHookEx(mouse_hook);
+                    }
+                }
+                if let Some(hwnd) = raw_input_window {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
                     }
                 }
                 let _ = thread_id_tx.send(Err(anyhow!("failed to install Windows input hooks")));
@@ -169,6 +247,9 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
             unsafe {
                 let _ = UnhookWindowsHookEx(keyboard_hook);
                 let _ = UnhookWindowsHookEx(mouse_hook);
+                if let Some(hwnd) = raw_input_window {
+                    let _ = DestroyWindow(hwnd);
+                }
             }
         })
         .map_err(|err| anyhow!("failed to spawn input capture thread: {err}"))?;
@@ -184,6 +265,169 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
     })
 }
 
+fn create_raw_input_window() -> Result<HWND> {
+    let class_name = wide_null("CrabpasteRawInputWindow");
+    let window_name = wide_null("");
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let window_class = WNDCLASSW {
+        lpfnWndProc: Some(raw_input_wnd_proc),
+        hInstance: instance,
+        lpszClassName: class_name.as_ptr(),
+        ..Default::default()
+    };
+
+    unsafe {
+        let _ = RegisterClassW(&window_class);
+    }
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            window_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(anyhow!("failed to create Raw Input message window"));
+    }
+
+    let devices = [
+        RAWINPUTDEVICE {
+            usUsagePage: RAW_MOUSE_USAGE_PAGE,
+            usUsage: RAW_MOUSE_USAGE,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: RAW_KEYBOARD_USAGE_PAGE,
+            usUsage: RAW_KEYBOARD_USAGE,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        },
+    ];
+    let registered = unsafe {
+        RegisterRawInputDevices(
+            devices.as_ptr(),
+            devices.len() as u32,
+            size_of::<RAWINPUTDEVICE>() as u32,
+        )
+    };
+    if registered == 0 {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return Err(anyhow!("failed to register Raw Input mouse device"));
+    }
+
+    Ok(hwnd)
+}
+
+unsafe extern "system" fn raw_input_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_INPUT {
+        handle_raw_input(lparam);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn handle_raw_input(lparam: LPARAM) {
+    let state = CAPTURE.get_or_init(CaptureState::new);
+
+    let mut data_size = 0_u32;
+    let header_size = size_of::<RAWINPUTHEADER>() as u32;
+    let size_result = unsafe {
+        GetRawInputData(
+            lparam as HRAWINPUT,
+            RID_INPUT,
+            std::ptr::null_mut(),
+            &mut data_size,
+            header_size,
+        )
+    };
+    if size_result == u32::MAX || data_size < size_of::<RAWINPUT>() as u32 {
+        return;
+    }
+
+    let mut buffer = vec![0_u8; data_size as usize];
+    let read = unsafe {
+        GetRawInputData(
+            lparam as HRAWINPUT,
+            RID_INPUT,
+            buffer.as_mut_ptr().cast(),
+            &mut data_size,
+            header_size,
+        )
+    };
+    if read == u32::MAX || read != data_size {
+        return;
+    }
+
+    let raw = unsafe { &*(buffer.as_ptr() as *const RAWINPUT) };
+    match raw.header.dwType {
+        RIM_TYPEMOUSE if USE_RAW_MOUSE_MOVE && state.should_block_mouse() => {
+            let mouse = unsafe { raw.data.mouse };
+            if mouse.usFlags & MOUSE_MOVE_ABSOLUTE != 0 {
+                return;
+            }
+
+            let dx = mouse.lLastX;
+            let dy = mouse.lLastY;
+            if dx != 0 || dy != 0 {
+                state.send(InputEvent::MouseMove { dx, dy }, None);
+            }
+        }
+        RIM_TYPEKEYBOARD if USE_RAW_KEYBOARD_CAPTURE && state.should_block_keyboard() => {
+            let keyboard = unsafe { raw.data.keyboard };
+            let vk = keyboard.VKey as u32;
+            if vk == 0 || vk == 0xFF {
+                return;
+            }
+
+            let is_up = keyboard.Flags & RI_KEY_BREAK != 0;
+            let key = key_name_from_vk(vk).unwrap_or_else(|| format!("VK{vk:02X}"));
+            let scan_code = if keyboard.MakeCode == 0 {
+                None
+            } else {
+                Some(keyboard.MakeCode)
+            };
+            let extended = keyboard.Flags & RI_KEY_E0 != 0;
+            update_modifier_state(state, vk, !is_up);
+            let event = if is_up {
+                InputEvent::KeyUp {
+                    key,
+                    scan_code,
+                    extended,
+                }
+            } else {
+                InputEvent::KeyDown {
+                    key,
+                    scan_code,
+                    extended,
+                }
+            };
+            state.send(event, None);
+        }
+        _ => {}
+    }
+}
+
+fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 pub fn set_remote_control_enabled(enabled: bool) {
     set_input_blocking(enabled, enabled);
 }
@@ -192,6 +436,11 @@ pub fn set_input_blocking(keyboard: bool, mouse: bool) {
     let state = CAPTURE.get_or_init(CaptureState::new);
     state.block_keyboard.store(keyboard, Ordering::Relaxed);
     state.block_mouse.store(mouse, Ordering::Relaxed);
+    if mouse && !state.raw_mouse_available() {
+        state.recenter_mouse_reference();
+    } else {
+        state.set_mouse_reference(None);
+    }
 }
 
 pub fn primary_screen_size() -> Option<ScreenSize> {
@@ -204,11 +453,37 @@ pub fn primary_screen_size() -> Option<ScreenSize> {
     }
 }
 
+pub fn current_mouse_position() -> Option<MousePosition> {
+    let mut point = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        None
+    } else {
+        Some(MousePosition {
+            x: point.x,
+            y: point.y,
+        })
+    }
+}
+
+pub fn set_mouse_position(position: MousePosition) -> bool {
+    unsafe { SetCursorPos(position.x, position.y) != 0 }
+}
+
 pub fn inject_event(event: &InputEvent) -> Result<()> {
     match event {
-        InputEvent::KeyDown { key } => send_key(key, false),
-        InputEvent::KeyUp { key } => send_key(key, true),
-        InputEvent::MouseMove { dx, dy } => send_mouse(*dx, *dy, 0, MOUSEEVENTF_MOVE),
+        InputEvent::KeyDown {
+            key,
+            scan_code,
+            extended,
+        } => send_key(key, *scan_code, *extended, false),
+        InputEvent::KeyUp {
+            key,
+            scan_code,
+            extended,
+        } => send_key(key, *scan_code, *extended, true),
+        InputEvent::MouseMove { dx, dy } => {
+            send_mouse(*dx, *dy, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE)
+        }
         InputEvent::MouseButtonDown { button } => send_mouse_button(button, false),
         InputEvent::MouseButtonUp { button } => send_mouse_button(button, true),
         InputEvent::MouseWheel { delta_x, delta_y } => {
@@ -237,14 +512,28 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
         if is_down || is_up {
             update_modifier_state(state, info.vkCode, is_down);
-            if let Some(key) = key_name_from_vk(info.vkCode) {
-                let event = if is_down {
-                    InputEvent::KeyDown { key }
-                } else {
-                    InputEvent::KeyUp { key }
-                };
-                state.send(event, None);
-            }
+            let key =
+                key_name_from_vk(info.vkCode).unwrap_or_else(|| format!("VK{:02X}", info.vkCode));
+            let scan_code = if info.scanCode == 0 {
+                None
+            } else {
+                Some(info.scanCode as u16)
+            };
+            let extended = info.flags & LLKHF_EXTENDED != 0;
+            let event = if is_down {
+                InputEvent::KeyDown {
+                    key,
+                    scan_code,
+                    extended,
+                }
+            } else {
+                InputEvent::KeyUp {
+                    key,
+                    scan_code,
+                    extended,
+                }
+            };
+            state.send(event, None);
         }
     }
 
@@ -262,6 +551,8 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
     let info = &*(lparam as *const MSLLHOOKSTRUCT);
     let state = CAPTURE.get_or_init(CaptureState::new);
+    let should_block_mouse = state.should_block_mouse();
+    let raw_mouse_available = state.raw_mouse_available();
 
     if info.flags & LLMHF_INJECTED == 0 {
         let position = MousePosition {
@@ -270,13 +561,17 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         };
         match wparam as u32 {
             WM_MOUSEMOVE => {
-                if let Ok(mut guard) = state.last_mouse_position.lock() {
-                    let previous = *guard;
-                    *guard = Some(position);
-                    let dx = previous.map(|p| position.x - p.x).unwrap_or_default();
-                    let dy = previous.map(|p| position.y - p.y).unwrap_or_default();
+                if !should_block_mouse || !raw_mouse_available || !USE_RAW_MOUSE_MOVE {
+                    let previous = state.mouse_reference().unwrap_or(position);
+                    let dx = position.x - previous.x;
+                    let dy = position.y - previous.y;
                     if dx != 0 || dy != 0 {
                         state.send(InputEvent::MouseMove { dx, dy }, Some(position));
+                    }
+                    if should_block_mouse {
+                        state.recenter_mouse_reference();
+                    } else {
+                        state.set_mouse_reference(Some(position));
                     }
                 }
             }
@@ -353,7 +648,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         }
     }
 
-    if state.should_block_mouse() {
+    if should_block_mouse {
         1
     } else {
         CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
@@ -366,21 +661,52 @@ fn update_modifier_state(state: &CaptureState, vk: u32, is_down: bool) {
             state.ctrl_down.store(is_down, Ordering::Relaxed)
         }
         VK_MENU | VK_LMENU | VK_RMENU_CODE => state.alt_down.store(is_down, Ordering::Relaxed),
-        VK_LSHIFT | VK_RSHIFT_CODE => state.shift_down.store(is_down, Ordering::Relaxed),
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT_CODE => state.shift_down.store(is_down, Ordering::Relaxed),
         VK_LWIN | VK_RWIN_CODE => state.win_down.store(is_down, Ordering::Relaxed),
         _ => {}
     }
 }
 
-fn send_key(key: &str, key_up: bool) -> Result<()> {
-    let vk = vk_from_key_name(key).ok_or_else(|| anyhow!("unsupported key: {key}"))?;
-    let flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
+fn send_key(key: &str, scan_code: Option<u16>, extended: bool, key_up: bool) -> Result<()> {
+    let mut flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
+    if let Some(vk) = vk_from_key_name(key) {
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        return send_keyboard_input(vk, 0, flags);
+    }
+
+    if let Some(scan_code) = scan_code {
+        flags |= KEYEVENTF_SCANCODE;
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        return send_keyboard_input(0, scan_code, flags);
+    }
+
+    let mapped_scan_code = key
+        .strip_prefix("SC")
+        .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+        .or_else(|| {
+            vk_from_key_name(key)
+                .map(|vk| unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) } as u16)
+        })
+        .ok_or_else(|| anyhow!("unsupported key: {key}"))?;
+    if mapped_scan_code != 0 {
+        flags |= KEYEVENTF_SCANCODE;
+        return send_keyboard_input(0, mapped_scan_code, flags);
+    }
+
+    Err(anyhow!("unsupported key: {key}"))
+}
+
+fn send_keyboard_input(vk: u16, scan_code: u16, flags: u32) -> Result<()> {
     let mut input = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
+                wScan: scan_code,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -389,6 +715,13 @@ fn send_key(key: &str, key_up: bool) -> Result<()> {
     };
 
     send_input(&mut input)
+}
+
+fn screen_center_position() -> Option<MousePosition> {
+    primary_screen_size().map(|size| MousePosition {
+        x: size.width / 2,
+        y: size.height / 2,
+    })
 }
 
 fn send_mouse(dx: i32, dy: i32, mouse_data: i32, flags: u32) -> Result<()> {
@@ -439,7 +772,8 @@ fn send_input(input: &mut INPUT) -> Result<()> {
     if sent == 1 {
         Ok(())
     } else {
-        Err(anyhow!("SendInput failed"))
+        let code = unsafe { GetLastError() };
+        Err(anyhow!("SendInput failed with Windows error {code}"))
     }
 }
 
@@ -527,6 +861,8 @@ fn vk_from_key_name(key: &str) -> Option<u16> {
         "F10" => Some(VK_F10),
         "F11" => Some(VK_F11),
         "F12" => Some(VK_F12),
-        _ => None,
+        _ => key
+            .strip_prefix("VK")
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok()),
     }
 }

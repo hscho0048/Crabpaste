@@ -1,23 +1,64 @@
 (() => {
-  const { $, escapeHtml, initShell, invoke } = window.CrabpasteUI;
+  const {
+    $,
+    channelPill,
+    escapeHtml,
+    initShell,
+    invoke,
+    loadShellStatus,
+    shareSettings,
+    statusPill
+  } = window.CrabpasteUI;
+
   let countdownTimer = null;
 
   initShell({ activePage: "devices", footer: "pair" });
 
   function discoveredAddress(device) {
-    return `${device.addresses?.[0] ?? device.host}:${device.port}`;
+    const host = preferredAddress(device.addresses) || device.host;
+    return formatHostPort(host, device.port);
+  }
+
+  function preferredAddress(addresses = []) {
+    const usable = addresses.filter((address) => {
+      const normalized = String(address ?? "").toLowerCase();
+      return normalized &&
+        !normalized.startsWith("fe80:") &&
+        !normalized.startsWith("169.254.") &&
+        normalized !== "127.0.0.1" &&
+        normalized !== "::1";
+    });
+    return usable.sort((a, b) => addressScore(a) - addressScore(b))[0] || "";
+  }
+
+  function addressScore(address) {
+    const normalized = String(address ?? "").toLowerCase();
+    const parts = normalized.split(".").map((part) => Number.parseInt(part, 10));
+    const isIpv4 = parts.length === 4 && parts.every((part) => Number.isInteger(part));
+    if (!isIpv4) return 100;
+    let score = 0;
+    if (normalized === "192.168.137.1") score += 50;
+    if (parts[3] === 1 || parts[3] === 254) score += 20;
+    return score;
+  }
+
+  function formatHostPort(host, port) {
+    const normalized = String(host ?? "").replace(/^[[(]/, "").replace(/[\])]$/, "");
+    if (normalized.includes(":") && !normalized.startsWith("[")) {
+      return `[${normalized}]:${port}`;
+    }
+    return `${normalized}:${port}`;
   }
 
   async function refreshAll() {
-    await loadInfo();
-    await loadPairedDevices();
-    await loadDiscoveredDevices();
+    await Promise.all([loadInfo(), loadPairedDevices(), loadDiscoveredDevices()]);
   }
 
   async function loadInfo() {
     try {
       const info = await invoke("get_info");
-      $("my-address").textContent = info.bind_addr;
+      const host = info.device?.advertised_address || info.bind_addr?.split(":")[0] || "127.0.0.1";
+      $("my-address").value = formatHostPort(host, info.device.listen_port);
     } catch (error) {
       console.error(error);
     }
@@ -27,36 +68,45 @@
     const container = $("paired-devices");
 
     try {
-      const peers = await invoke("get_peers");
+      const [peers, info] = await Promise.all([invoke("get_peers"), invoke("get_info")]);
+      const globalSharing = shareSettings(info.share_settings);
       if (peers.length === 0) {
-        container.innerHTML = '<p class="text-slate-500 text-sm font-label">No paired devices. Click "Pair New Device" to get started.</p>';
+        container.innerHTML = '<div class="empty-state">No trusted devices.</div>';
         return;
       }
 
-      container.innerHTML = peers.map((peer) => {
-        const deviceId = String(peer.device_id ?? "");
-        return `
-          <div class="glass-card rounded-2xl p-5 border border-primary-container/20">
-            <div class="flex justify-between items-start">
-              <div class="flex items-center gap-4">
-                <div class="w-12 h-12 rounded-xl bg-primary-container/10 flex items-center justify-center border border-primary-container/20">
-                  <span class="material-symbols-outlined text-primary-container">monitor</span>
-                </div>
-                <div>
-                  <h3 class="font-headline font-bold text-on-surface">${escapeHtml(peer.device_name)}</h3>
-                  <p class="font-label text-[10px] text-outline mt-1">ID: ${escapeHtml(deviceId.substring(0, 8))}...</p>
-                </div>
-              </div>
-              <button data-remove-peer="${escapeHtml(deviceId)}" class="px-4 py-2 rounded-lg bg-surface-container-highest text-error font-label text-[10px] uppercase tracking-widest font-bold hover:bg-error/10 transition-colors">
-                Remove
-              </button>
-            </div>
-          </div>`;
-      }).join("");
+      container.innerHTML = peers.map((peer) => renderPeerCard(peer, globalSharing)).join("");
     } catch (error) {
       console.error(error);
-      container.innerHTML = '<p class="text-red-400 text-sm font-label">Failed to load devices.</p>';
+      container.innerHTML = '<div class="empty-state">Failed to load trusted devices.</div>';
     }
+  }
+
+  function renderPeerCard(peer, globalSharing) {
+    const deviceId = String(peer.device_id ?? "");
+    return `
+      <article class="device-card">
+        <div class="device-row">
+          <div class="device-main">
+            <span class="device-icon" aria-hidden="true"></span>
+            <div>
+              <h3 class="device-name">${escapeHtml(peer.device_name)}</h3>
+              <p class="device-meta">Port ${escapeHtml(peer.port)} - ${escapeHtml(deviceId.substring(0, 12))}</p>
+            </div>
+          </div>
+          <div class="button-row">
+            ${statusPill(globalSharing.pauseAll ? "Paused" : "Trusted", globalSharing.pauseAll ? "warn" : "good")}
+            <button data-control-target="${escapeHtml(deviceId)}" class="button primary">Control</button>
+            <button data-remove-peer="${escapeHtml(deviceId)}" class="button danger">Remove</button>
+          </div>
+        </div>
+        <div class="channel-list">
+          ${channelPill("Clipboard", globalSharing.shareClipboard)}
+          ${channelPill("Keyboard", globalSharing.shareKeyboard)}
+          ${channelPill("Mouse", globalSharing.shareMouse)}
+        </div>
+        <p class="status-line">Sharing controls are managed from the Sharing screen.</p>
+      </article>`;
   }
 
   async function loadDiscoveredDevices() {
@@ -65,40 +115,51 @@
     try {
       const devices = await invoke("get_discovered");
       if (devices.length === 0) {
-        container.innerHTML = '<p class="text-slate-500 text-sm font-label">No devices found nearby.</p>';
+        container.innerHTML = '<div class="empty-state">No nearby devices found.</div>';
         return;
       }
 
       container.innerHTML = devices.map((device) => {
         const address = discoveredAddress(device);
+        const deviceId = String(device.device_id ?? "");
         return `
-          <div class="rounded-2xl p-4 bg-surface-container hover:bg-surface-container-high transition-all duration-300">
-            <div class="flex justify-between items-center">
-              <div class="flex items-center gap-4">
-                <div class="w-10 h-10 rounded-xl bg-surface-container-highest flex items-center justify-center">
-                  <span class="material-symbols-outlined text-outline">laptop_mac</span>
-                </div>
+          <article class="device-card">
+            <div class="device-row">
+              <div class="device-main">
+                <span class="device-icon" aria-hidden="true"></span>
                 <div>
-                  <h3 class="font-headline font-bold text-on-surface text-sm">${escapeHtml(device.device_name)}</h3>
-                  <p class="font-label text-[10px] text-outline/60 uppercase tracking-tighter mt-0.5">${escapeHtml(address)}</p>
+                  <h3 class="device-name">${escapeHtml(device.device_name)}</h3>
+                  <p class="device-meta">${escapeHtml(address)}</p>
                 </div>
               </div>
-              <button data-pair-target="${escapeHtml(address)}" class="px-4 py-2 rounded-lg border border-outline-variant text-on-surface-variant font-label text-[10px] uppercase tracking-widest font-bold hover:bg-primary-container hover:text-on-primary-container hover:border-transparent transition-all">
-                Select
-              </button>
+              <div class="button-row">
+                ${statusPill("Nearby", "info")}
+                <button data-pair-target="${escapeHtml(deviceId)}" class="button">Use device</button>
+              </div>
             </div>
-          </div>`;
+          </article>`;
       }).join("");
     } catch (error) {
       console.error(error);
-      container.innerHTML = '<p class="text-red-400 text-sm font-label">Failed to scan.</p>';
+      container.innerHTML = '<div class="empty-state">Discovery failed.</div>';
     }
   }
 
   async function removePeer(deviceId) {
+    if (!confirm("Remove this trusted device?")) return;
+
     try {
       await invoke("remove_peer", { deviceId });
-      await loadPairedDevices();
+      await Promise.all([loadPairedDevices(), loadShellStatus()]);
+    } catch (error) {
+      alert(`Failed: ${error}`);
+    }
+  }
+
+  async function setControlTarget(deviceId) {
+    try {
+      await invoke("set_control_target", { deviceId });
+      await loadShellStatus();
     } catch (error) {
       alert(`Failed: ${error}`);
     }
@@ -116,11 +177,9 @@
         if (remaining <= 0) {
           clearInterval(countdownTimer);
           $("pair-code-expiry").textContent = "Expired";
-          $("pair-code-display").classList.add("hidden");
           return;
         }
-
-        $("pair-code-expiry").textContent = `Expires in ${remaining}s`;
+        $("pair-code-expiry").textContent = `${remaining}s`;
       }, 1000);
     } catch (error) {
       alert(`Failed: ${error}`);
@@ -140,16 +199,11 @@
     status.textContent = "Pairing...";
     try {
       const name = await invoke("pair_outbound", { target, code });
-      status.textContent = `Paired with ${name}!`;
+      status.textContent = `Paired with ${name}.`;
       await loadPairedDevices();
     } catch (error) {
       status.textContent = `Failed: ${error}`;
     }
-  }
-
-  function setTarget(target) {
-    openPairModal();
-    $("pair-target").value = target;
   }
 
   function openPairModal() {
@@ -158,6 +212,11 @@
 
   function closePairModal() {
     $("pair-modal").classList.add("hidden");
+  }
+
+  function setTarget(target) {
+    openPairModal();
+    $("pair-target").value = target;
   }
 
   document.addEventListener("crabpaste:open-pair-modal", openPairModal);
@@ -171,9 +230,16 @@
     const targetButton = event.target.closest("[data-pair-target]");
     if (targetButton) {
       setTarget(targetButton.dataset.pairTarget);
+      return;
+    }
+
+    const controlButton = event.target.closest("[data-control-target]");
+    if (controlButton) {
+      setControlTarget(controlButton.dataset.controlTarget);
     }
   });
 
+  $("open-pair").addEventListener("click", openPairModal);
   $("refresh-devices").addEventListener("click", refreshAll);
   $("generate-code").addEventListener("click", generateCode);
   $("do-pair").addEventListener("click", doPair);

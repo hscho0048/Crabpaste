@@ -5,14 +5,14 @@ use crate::config::{save_state, AppPaths, PersistedState};
 use crate::input::{CapturedInput, MousePosition};
 use crate::types::{
     ClipItem, ClipboardMessage, ControlState, ControlStatus, DeviceCard, DiscoveredPeer,
-    GeneratePairCodeRequest, InputEvent, InputPacket, LocalAgentInfo, OperationStatus,
-    OutboundPairRequest, PairCodeResponse, PairRequest, PairResponse, PeerPreferenceUpdate,
-    PreferenceUpdate, ScreenLayout, ScreenPosition, SecureInputPacket, ShareSettings, TrustedPeer,
-    WsEnvelope, PROTOCOL_VERSION,
+    GeneratePairCodeRequest, InputDebugCounters, InputDebugEntry, InputDebugSnapshot, InputEvent,
+    InputPacket, LocalAgentInfo, OperationStatus, OutboundPairRequest, PairCodeResponse,
+    PairRequest, PairResponse, PeerPreferenceUpdate, PreferenceUpdate, ScreenLayout,
+    ScreenPosition, SecureInputPacket, ShareSettings, TrustedPeer, WsEnvelope, PROTOCOL_VERSION,
 };
 use crate::util::{
-    choose_primary_address, host_for_url, now_epoch_s, parse_host_port, random_pair_code,
-    random_token,
+    choose_primary_address, host_for_url, is_reachable_lan_ip, local_lan_address, now_epoch_s,
+    parse_host_port, random_pair_code, random_token, ranked_reachable_addresses,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use base64::prelude::*;
@@ -20,13 +20,15 @@ use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
 use rand::RngCore;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc::Sender as StdSender, Arc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 
 const MOUSE_BOUNDARY_PX: i32 = 2;
-const MOUSE_MOVE_THROTTLE_MS: u64 = 8;
+const MOUSE_MOVE_THROTTLE_MS: u64 = 4;
+const RETURN_CURSOR_INSET_PX: i32 = 8;
+const INPUT_DEBUG_RECENT_LIMIT: usize = 80;
 
 #[derive(Debug, Clone)]
 pub struct ClipboardNotification {
@@ -60,8 +62,18 @@ struct InnerState {
     control_state: RwLock<ControlState>,
     input_sequence: Mutex<u64>,
     last_mouse_sent_at_ms: Mutex<u64>,
+    pending_mouse_delta: Mutex<(i32, i32)>,
+    held_input_releases: Mutex<HashMap<String, InputEvent>>,
+    incoming_control_boundaries: Mutex<HashMap<String, ScreenPosition>>,
+    input_debug: Mutex<InputDebugState>,
     clipboard_tx: StdSender<ClipboardCommand>,
     clip_notify_tx: broadcast::Sender<ClipboardNotification>,
+}
+
+#[derive(Default)]
+struct InputDebugState {
+    counters: InputDebugCounters,
+    recent: VecDeque<InputDebugEntry>,
 }
 
 #[derive(Clone)]
@@ -95,6 +107,10 @@ impl AppRuntime {
                 control_state: RwLock::new(ControlState::Local),
                 input_sequence: Mutex::new(0),
                 last_mouse_sent_at_ms: Mutex::new(0),
+                pending_mouse_delta: Mutex::new((0, 0)),
+                held_input_releases: Mutex::new(HashMap::new()),
+                incoming_control_boundaries: Mutex::new(HashMap::new()),
+                input_debug: Mutex::new(InputDebugState::default()),
                 clipboard_tx: clipboard.apply_tx,
                 clip_notify_tx,
             }),
@@ -123,6 +139,61 @@ impl AppRuntime {
             share_settings: config.share_settings,
             control_status: self.control_status().await,
             screen_layouts: config.screen_layouts,
+        }
+    }
+
+    pub async fn input_debug_snapshot(&self) -> InputDebugSnapshot {
+        let mut active_connection_ids = self
+            .inner
+            .active_connections
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        active_connection_ids.sort();
+
+        let debug = self.inner.input_debug.lock().await;
+        InputDebugSnapshot {
+            now_epoch_ms: now_epoch_ms(),
+            control_status: self.control_status().await,
+            share_settings: self.share_settings().await,
+            active_connection_ids,
+            counters: debug.counters.clone(),
+            recent: debug.recent.iter().cloned().collect(),
+        }
+    }
+
+    async fn record_input_debug(
+        &self,
+        stage: &'static str,
+        peer_id: Option<&str>,
+        event: &InputEvent,
+        note: Option<String>,
+    ) {
+        let mut debug = self.inner.input_debug.lock().await;
+        increment_input_debug_counter(&mut debug.counters, stage, event);
+
+        let should_keep_recent =
+            event.is_keyboard() || !matches!(event, InputEvent::MouseMove { .. });
+        if !should_keep_recent {
+            return;
+        }
+
+        let (event_kind, key, scan_code, extended) = input_event_debug_fields(event);
+        debug.recent.push_back(InputDebugEntry {
+            timestamp_ms: now_epoch_ms(),
+            stage: stage.to_string(),
+            peer_id: peer_id.map(ToString::to_string),
+            event_kind,
+            key,
+            scan_code,
+            extended,
+            note,
+        });
+
+        while debug.recent.len() > INPUT_DEBUG_RECENT_LIMIT {
+            debug.recent.pop_front();
         }
     }
 
@@ -174,6 +245,14 @@ impl AppRuntime {
     }
 
     pub async fn set_control_target(&self, device_id: &str) -> Result<OperationStatus> {
+        self.set_control_target_from_boundary(device_id, None).await
+    }
+
+    async fn set_control_target_from_boundary(
+        &self,
+        device_id: &str,
+        boundary: Option<ScreenPosition>,
+    ) -> Result<OperationStatus> {
         let local_settings = self.share_settings().await;
         if local_settings.pause_all
             || (!local_settings.share_keyboard && !local_settings.share_mouse)
@@ -181,21 +260,13 @@ impl AppRuntime {
             bail!("local input sharing is disabled");
         }
 
-        let can_control = {
+        {
             let state = self.inner.persisted.read().await;
             state
                 .trusted_peers
                 .iter()
                 .find(|peer| peer.device_id == device_id)
-                .map(|peer| {
-                    !peer.share_settings.pause_all
-                        && (peer.share_settings.share_keyboard || peer.share_settings.share_mouse)
-                })
-                .ok_or_else(|| anyhow!("peer {device_id} is not paired"))?
-        };
-
-        if !can_control {
-            bail!("input sharing is disabled for peer {device_id}");
+                .ok_or_else(|| anyhow!("peer {device_id} is not paired"))?;
         }
 
         if !self.has_active_connection(device_id).await {
@@ -206,6 +277,17 @@ impl AppRuntime {
             client_id: device_id.to_string(),
         })
         .await;
+
+        if let Some(boundary) = boundary {
+            let envelope = WsEnvelope::ControlHandoff {
+                source_device_id: self.local_id().await,
+                target_device_id: device_id.to_string(),
+                boundary,
+            };
+            if let Err(err) = self.send_to_peer(device_id, envelope).await {
+                tracing::debug!(peer = %device_id, "failed to send control handoff: {err:#}");
+            }
+        }
 
         Ok(OperationStatus {
             ok: true,
@@ -336,6 +418,7 @@ impl AppRuntime {
 
         {
             let mut state = self.inner.persisted.write().await;
+            let share_changed_before = changed.len();
 
             if let Some(device_name) = update.device_name {
                 let trimmed = device_name.trim();
@@ -386,6 +469,13 @@ impl AppRuntime {
             );
 
             if !changed.is_empty() {
+                if changed.len() != share_changed_before
+                    && changed[share_changed_before..]
+                        .iter()
+                        .any(|name| name.starts_with("share_") || matches!(*name, "pause_all"))
+                {
+                    state.config.share_settings_updated_at_epoch_s = now_epoch_s();
+                }
                 state.updated_at_epoch_s = now_epoch_s();
             }
         }
@@ -403,11 +493,12 @@ impl AppRuntime {
         } else {
             self.refresh_input_blocking().await;
         }
+        self.broadcast_local_hello().await;
 
         Ok(OperationStatus {
             ok: true,
             message: format!(
-                "updated {}; restart the agent to fully apply polling, image, and discovery settings",
+                "updated {}; active peers will receive the new sharing settings",
                 changed.join(", ")
             ),
         })
@@ -464,7 +555,7 @@ impl AppRuntime {
     }
 
     pub async fn pair_outbound(&self, request: OutboundPairRequest) -> Result<PairResponse> {
-        let endpoint = self.resolve_target_endpoint(&request.target).await?;
+        let endpoints = self.resolve_target_endpoints(&request.target).await?;
         let requester_inbound_token = random_token(32);
         let body = PairRequest {
             pairing_code: request.code,
@@ -472,68 +563,96 @@ impl AppRuntime {
             requester_inbound_token: requester_inbound_token.clone(),
         };
 
-        let url = format!(
-            "http://{}:{}/api/pair/request",
-            host_for_url(&endpoint.address),
-            endpoint.port
-        );
-
         let client = reqwest::Client::new();
-        let response = client
-            .post(url)
-            .json(&body)
-            .send()
-            .await
-            .context("failed to reach remote agent")?;
+        let mut reach_errors = Vec::new();
+        for endpoint in endpoints {
+            let url = format!(
+                "http://{}:{}/api/pair/request",
+                host_for_url(&endpoint.address),
+                endpoint.port
+            );
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            bail!("remote agent rejected pairing: {status} {text}");
+            let response = match client
+                .post(&url)
+                .timeout(Duration::from_secs(3))
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(err) => {
+                    reach_errors.push(format!("{url}: {err}"));
+                    continue;
+                }
+            };
+
+            if !response.status().is_success() {
+                let status = response.status();
+                let text = response.text().await.unwrap_or_default();
+                bail!("remote agent rejected pairing at {url}: {status} {text}");
+            }
+
+            let paired: PairResponse = response
+                .json()
+                .await
+                .with_context(|| format!("failed to parse remote pair response from {url}"))?;
+
+            if !paired.accepted {
+                bail!("remote agent did not accept pairing at {url}");
+            }
+
+            self.upsert_peer(
+                paired.responder_card.clone(),
+                paired
+                    .responder_card
+                    .advertised_address
+                    .clone()
+                    .or(Some(endpoint.address.clone())),
+                requester_inbound_token,
+                paired.responder_inbound_token.clone(),
+            )
+            .await?;
+
+            return Ok(paired);
         }
 
-        let paired: PairResponse = response
-            .json()
-            .await
-            .context("failed to parse remote pair response")?;
-
-        if !paired.accepted {
-            bail!("remote agent did not accept pairing");
-        }
-
-        self.upsert_peer(
-            paired.responder_card.clone(),
-            paired
-                .responder_card
-                .advertised_address
-                .clone()
-                .or(Some(endpoint.address.clone())),
-            requester_inbound_token,
-            paired.responder_inbound_token.clone(),
+        bail!(
+            "failed to reach remote agent; tried {}",
+            reach_errors.join("; ")
         )
-        .await?;
-
-        Ok(paired)
     }
 
-    async fn resolve_target_endpoint(&self, target: &str) -> Result<TargetEndpoint> {
+    async fn resolve_target_endpoints(&self, target: &str) -> Result<Vec<TargetEndpoint>> {
         let discovered = self.inner.discovered.read().await;
         if let Some(peer) = discovered.values().find(|peer| {
             peer.device_id.eq_ignore_ascii_case(target)
                 || peer.device_name.eq_ignore_ascii_case(target)
                 || peer.service_fullname.eq_ignore_ascii_case(target)
         }) {
-            let address = choose_primary_address(&peer.addresses)
-                .ok_or_else(|| anyhow!("target was discovered but has no usable address"))?;
-            return Ok(TargetEndpoint {
-                address,
-                port: peer.port,
-            });
+            let endpoints = ranked_reachable_addresses(&peer.addresses)
+                .into_iter()
+                .map(|address| TargetEndpoint {
+                    address,
+                    port: peer.port,
+                })
+                .collect::<Vec<_>>();
+            if endpoints.is_empty() {
+                bail!("target was discovered but has no usable address");
+            }
+            return Ok(endpoints);
         }
         drop(discovered);
 
         let (address, port) = parse_host_port(target)?;
-        Ok(TargetEndpoint { address, port })
+        if address == "0.0.0.0" || address == "::" {
+            bail!("target {address}:{port} is a bind address, not a reachable LAN address; use the remote device's LAN IP such as 192.168.x.x:{port}");
+        }
+        if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+            if !is_reachable_lan_ip(&ip) {
+                bail!("target {address}:{port} is not a reachable LAN address; use the remote device's IPv4 LAN address such as 192.168.x.x:{port}");
+            }
+        }
+        Ok(vec![TargetEndpoint { address, port }])
     }
 
     pub async fn authorize_inbound(&self, device_id: &str, token: &str) -> Result<()> {
@@ -581,6 +700,11 @@ impl AppRuntime {
 
     pub async fn unregister_connection(&self, peer_id: &str) {
         self.inner.active_connections.write().await.remove(peer_id);
+        self.inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .remove(peer_id);
         self.clear_connecting(peer_id).await;
         if self.current_remote_client().await.as_deref() == Some(peer_id) {
             self.set_control_state(ControlState::Local).await;
@@ -603,6 +727,12 @@ impl AppRuntime {
     }
 
     async fn set_control_state(&self, state: ControlState) {
+        if matches!(state, ControlState::Local) {
+            if let Some(peer_id) = self.current_remote_client().await {
+                self.release_held_inputs(&peer_id).await;
+            }
+        }
+
         {
             let mut guard = self.inner.control_state.write().await;
             *guard = state;
@@ -612,22 +742,20 @@ impl AppRuntime {
 
     async fn refresh_input_blocking(&self) {
         let Some(peer_id) = self.current_remote_client().await else {
+            self.clear_pending_mouse_delta().await;
             crate::input::set_input_blocking(false, false);
             return;
         };
 
         let local_settings = self.share_settings().await;
-        let peer_settings = self.peer_share_settings(&peer_id).await;
         let active = self.has_active_connection(&peer_id).await;
 
-        let can_send_keyboard = local_settings.share_keyboard && peer_settings.share_keyboard;
-        let can_send_mouse = local_settings.share_mouse && peer_settings.share_mouse;
+        let can_send_keyboard = local_settings.share_keyboard || local_settings.share_mouse;
+        let can_send_mouse = local_settings.share_mouse;
 
-        if !active
-            || local_settings.pause_all
-            || peer_settings.pause_all
-            || (!can_send_keyboard && !can_send_mouse)
-        {
+        if !active || local_settings.pause_all || (!can_send_keyboard && !can_send_mouse) {
+            self.release_held_inputs(&peer_id).await;
+            self.clear_pending_mouse_delta().await;
             {
                 let mut guard = self.inner.control_state.write().await;
                 *guard = ControlState::Local;
@@ -659,6 +787,16 @@ impl AppRuntime {
         for sender in peers.values() {
             let _ = sender.send(ping.clone());
         }
+    }
+
+    pub async fn broadcast_local_hello(&self) {
+        self.broadcast(
+            WsEnvelope::Hello {
+                device: self.local_card().await,
+            },
+            None,
+        )
+        .await;
     }
 
     pub async fn desired_outbound_plans(&self) -> Vec<OutboundPlan> {
@@ -823,35 +961,61 @@ impl AppRuntime {
             .remember_input_sequence(source_peer_id, packet.sequence, packet.timestamp)
             .await
         {
+            self.record_input_debug(
+                "remote_dropped",
+                Some(source_peer_id),
+                &packet.event,
+                Some("duplicate_or_stale_sequence".to_string()),
+            )
+            .await;
             return Ok(());
         }
 
         if packet.target_device_id != self.local_id().await {
+            self.record_input_debug(
+                "remote_dropped",
+                Some(source_peer_id),
+                &packet.event,
+                Some(format!("target_mismatch:{}", packet.target_device_id)),
+            )
+            .await;
             return Ok(());
         }
 
         let settings = self.share_settings().await;
-        if settings.pause_all
-            || (packet.event.is_keyboard() && !settings.share_keyboard)
-            || (packet.event.is_mouse() && !settings.share_mouse)
-        {
+        if settings.pause_all {
+            self.record_input_debug(
+                "remote_dropped",
+                Some(source_peer_id),
+                &packet.event,
+                Some("pause_all".to_string()),
+            )
+            .await;
             return Ok(());
         }
 
-        let peer_settings = self.peer_share_settings(source_peer_id).await;
-        if peer_settings.pause_all
-            || (packet.event.is_keyboard() && !peer_settings.share_keyboard)
-            || (packet.event.is_mouse() && !peer_settings.share_mouse)
-        {
-            return Ok(());
-        }
-
+        self.record_input_debug("remote_received", Some(source_peer_id), &packet.event, None)
+            .await;
         tracing::debug!(
             from = %source_peer_id,
             sequence = packet.sequence,
             "injecting remote input packet"
         );
-        crate::input::inject_event(&packet.event)?;
+        if let Err(err) = crate::input::inject_event(&packet.event) {
+            self.record_input_debug(
+                "remote_inject_failed",
+                Some(source_peer_id),
+                &packet.event,
+                Some(err.to_string()),
+            )
+            .await;
+            return Err(err);
+        }
+        self.record_input_debug("remote_injected", Some(source_peer_id), &packet.event, None)
+            .await;
+        if packet.event.is_mouse() {
+            self.maybe_return_control_at_boundary(source_peer_id).await;
+        }
         Ok(())
     }
 
@@ -864,7 +1028,65 @@ impl AppRuntime {
         self.handle_received_input(source_peer_id, packet).await
     }
 
+    pub async fn handle_control_handoff(
+        &self,
+        peer_id: &str,
+        source_device_id: String,
+        target_device_id: String,
+        boundary: ScreenPosition,
+    ) -> Result<()> {
+        let local_id = self.local_id().await;
+        if target_device_id != local_id || source_device_id != peer_id {
+            tracing::debug!(
+                peer = %peer_id,
+                source = %source_device_id,
+                target = %target_device_id,
+                "ignored control handoff for a different device"
+            );
+            return Ok(());
+        }
+
+        self.inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .insert(peer_id.to_string(), boundary);
+        Ok(())
+    }
+
+    pub async fn handle_control_return(
+        &self,
+        peer_id: &str,
+        source_device_id: String,
+        target_device_id: String,
+        boundary: ScreenPosition,
+    ) -> Result<()> {
+        let local_id = self.local_id().await;
+        if target_device_id != local_id || source_device_id != peer_id {
+            tracing::debug!(
+                peer = %peer_id,
+                source = %source_device_id,
+                target = %target_device_id,
+                "ignored control return for a different device"
+            );
+            return Ok(());
+        }
+
+        let current = self.inner.control_state.read().await.clone();
+        if matches!(current, ControlState::Remote { ref client_id } if client_id == peer_id) {
+            self.set_control_state(ControlState::Local).await;
+            if let Some(position) = cursor_position_for_return(boundary) {
+                let _ = crate::input::set_mouse_position(position);
+            }
+        }
+
+        Ok(())
+    }
+
     pub async fn handle_local_input_captured(&self, captured: CapturedInput) {
+        self.record_input_debug("local_captured", None, &captured.event, None)
+            .await;
+
         if is_emergency_return(&captured) {
             tracing::info!("emergency hotkey pressed; returning control to local device");
             self.set_control_state(ControlState::Local).await;
@@ -873,6 +1095,13 @@ impl AppRuntime {
 
         let settings = self.share_settings().await;
         if settings.pause_all {
+            self.record_input_debug(
+                "local_dropped",
+                None,
+                &captured.event,
+                Some("pause_all".to_string()),
+            )
+            .await;
             self.set_control_state(ControlState::Local).await;
             return;
         }
@@ -881,13 +1110,23 @@ impl AppRuntime {
         match current {
             ControlState::Local => {
                 if !settings.share_mouse || !captured.event.is_mouse() {
+                    self.record_input_debug(
+                        "local_dropped",
+                        None,
+                        &captured.event,
+                        Some("control_state_local".to_string()),
+                    )
+                    .await;
                     return;
                 }
 
                 if let Some(position) = captured.mouse_position {
                     if let Some(direction) = boundary_for_position(position) {
                         if let Some(target_id) = self.target_for_boundary(direction).await {
-                            if let Err(err) = self.set_control_target(&target_id).await {
+                            if let Err(err) = self
+                                .set_control_target_from_boundary(&target_id, Some(direction))
+                                .await
+                            {
                                 tracing::debug!(
                                     target = %target_id,
                                     "failed to move control to boundary target: {err:#}"
@@ -899,6 +1138,13 @@ impl AppRuntime {
             }
             ControlState::Remote { client_id } => {
                 if !self.has_active_connection(&client_id).await {
+                    self.record_input_debug(
+                        "local_dropped",
+                        Some(&client_id),
+                        &captured.event,
+                        Some("peer_not_connected".to_string()),
+                    )
+                    .await;
                     self.set_control_state(ControlState::Local).await;
                     return;
                 }
@@ -907,18 +1153,25 @@ impl AppRuntime {
                     .can_send_input_to_peer(&client_id, &captured.event)
                     .await
                 {
+                    self.record_input_debug(
+                        "local_dropped",
+                        Some(&client_id),
+                        &captured.event,
+                        Some("sharing_disabled".to_string()),
+                    )
+                    .await;
                     self.refresh_input_blocking().await;
                     return;
                 }
 
-                if !self.should_send_input_now(&captured.event).await {
+                let Some(event) = self.prepare_input_event(captured.event).await else {
                     return;
-                }
+                };
 
                 let packet = InputPacket {
                     source_device_id: self.local_id().await,
                     target_device_id: client_id.clone(),
-                    event: captured.event,
+                    event: event.clone(),
                     sequence: self.next_input_sequence().await,
                     timestamp: now_epoch_s(),
                 };
@@ -932,8 +1185,19 @@ impl AppRuntime {
                 };
 
                 if let Err(err) = self.send_to_peer(&client_id, envelope).await {
+                    self.record_input_debug(
+                        "local_send_failed",
+                        Some(&client_id),
+                        &event,
+                        Some(err.to_string()),
+                    )
+                    .await;
                     tracing::warn!(peer = %client_id, "failed to send input packet: {err:#}");
                     self.set_control_state(ControlState::Local).await;
+                } else {
+                    self.record_input_debug("local_sent", Some(&client_id), &event, None)
+                        .await;
+                    self.track_held_input(&event).await;
                 }
             }
         }
@@ -1017,30 +1281,89 @@ impl AppRuntime {
 
     async fn can_send_input_to_peer(&self, peer_id: &str, event: &InputEvent) -> bool {
         let local = self.share_settings().await;
-        let peer = self.peer_share_settings(peer_id).await;
-        if local.pause_all || peer.pause_all {
+        if local.pause_all || !self.has_active_connection(peer_id).await {
             return false;
         }
 
         match event {
-            event if event.is_keyboard() => local.share_keyboard && peer.share_keyboard,
-            event if event.is_mouse() => local.share_mouse && peer.share_mouse,
+            event if event.is_keyboard() => local.share_keyboard || local.share_mouse,
+            event if event.is_mouse() => local.share_mouse,
             _ => false,
         }
     }
 
-    async fn should_send_input_now(&self, event: &InputEvent) -> bool {
-        if !matches!(event, InputEvent::MouseMove { .. }) {
-            return true;
+    async fn prepare_input_event(&self, event: InputEvent) -> Option<InputEvent> {
+        let InputEvent::MouseMove { dx, dy } = event else {
+            return Some(event);
+        };
+
+        {
+            let mut pending = self.inner.pending_mouse_delta.lock().await;
+            pending.0 = pending.0.saturating_add(dx);
+            pending.1 = pending.1.saturating_add(dy);
         }
 
         let now = now_epoch_ms();
-        let mut guard = self.inner.last_mouse_sent_at_ms.lock().await;
-        if now.saturating_sub(*guard) < MOUSE_MOVE_THROTTLE_MS {
-            return false;
+        let mut last_sent_at = self.inner.last_mouse_sent_at_ms.lock().await;
+        if now.saturating_sub(*last_sent_at) < MOUSE_MOVE_THROTTLE_MS {
+            return None;
         }
-        *guard = now;
-        true
+        *last_sent_at = now;
+
+        let mut pending = self.inner.pending_mouse_delta.lock().await;
+        let (dx, dy) = *pending;
+        *pending = (0, 0);
+        if dx == 0 && dy == 0 {
+            None
+        } else {
+            Some(InputEvent::MouseMove { dx, dy })
+        }
+    }
+
+    async fn clear_pending_mouse_delta(&self) {
+        let mut pending = self.inner.pending_mouse_delta.lock().await;
+        *pending = (0, 0);
+    }
+
+    async fn track_held_input(&self, event: &InputEvent) {
+        let Some(key) = held_input_key(event) else {
+            return;
+        };
+
+        let mut held = self.inner.held_input_releases.lock().await;
+        if let Some(release) = release_event_for(event) {
+            held.insert(key, release);
+        } else {
+            held.remove(&key);
+        }
+    }
+
+    async fn release_held_inputs(&self, peer_id: &str) {
+        let releases: Vec<InputEvent> = {
+            let mut held = self.inner.held_input_releases.lock().await;
+            held.drain().map(|(_, event)| event).collect()
+        };
+
+        for event in releases {
+            let packet = InputPacket {
+                source_device_id: self.local_id().await,
+                target_device_id: peer_id.to_string(),
+                event,
+                sequence: self.next_input_sequence().await,
+                timestamp: now_epoch_s(),
+            };
+            let envelope = match self.encrypt_input_packet(peer_id, &packet).await {
+                Ok(packet) => WsEnvelope::SecureInput { packet },
+                Err(err) => {
+                    tracing::debug!(peer = %peer_id, "failed to encrypt input release: {err:#}");
+                    continue;
+                }
+            };
+
+            if let Err(err) = self.send_to_peer(peer_id, envelope).await {
+                tracing::debug!(peer = %peer_id, "failed to send input release: {err:#}");
+            }
+        }
     }
 
     async fn next_input_sequence(&self) -> u64 {
@@ -1179,17 +1502,49 @@ impl AppRuntime {
                         .any(|peer| peer.device_id == layout.device_id)
             })
             .map(|layout| layout.device_id.clone())
-            .or_else(|| {
-                if direction == ScreenPosition::Right {
-                    state
-                        .trusted_peers
-                        .iter()
-                        .find(|peer| active.contains_key(&peer.device_id))
-                        .map(|peer| peer.device_id.clone())
-                } else {
-                    None
-                }
-            })
+    }
+
+    async fn maybe_return_control_at_boundary(&self, source_peer_id: &str) {
+        let Some(position) = crate::input::current_mouse_position() else {
+            return;
+        };
+        let Some(boundary) = boundary_for_position(position) else {
+            return;
+        };
+
+        let entry_boundary = self
+            .inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .get(source_peer_id)
+            .copied();
+        let should_return = if let Some(entry_boundary) = entry_boundary {
+            boundary == opposite_boundary(entry_boundary)
+        } else {
+            self.target_for_boundary(boundary)
+                .await
+                .as_deref()
+                .is_some_and(|target_id| target_id == source_peer_id)
+        };
+        if !should_return {
+            return;
+        }
+
+        let envelope = WsEnvelope::ControlReturn {
+            source_device_id: self.local_id().await,
+            target_device_id: source_peer_id.to_string(),
+            boundary,
+        };
+        if let Err(err) = self.send_to_peer(source_peer_id, envelope).await {
+            tracing::debug!(peer = %source_peer_id, "failed to return control: {err:#}");
+        } else {
+            self.inner
+                .incoming_control_boundaries
+                .lock()
+                .await
+                .remove(source_peer_id);
+        }
     }
 
     pub async fn upsert_peer(
@@ -1212,6 +1567,7 @@ impl AppRuntime {
                 peer.host_hint = host_hint.clone().or_else(|| peer.host_hint.clone());
                 peer.expected_inbound_token = expected_inbound_token.clone();
                 peer.outbound_token = outbound_token.clone();
+                peer.share_settings = card.share_settings.clone();
                 peer.clone()
             } else {
                 let peer = TrustedPeer {
@@ -1223,7 +1579,7 @@ impl AppRuntime {
                     outbound_token,
                     expected_inbound_token,
                     paired_at_epoch_s: now_epoch_s(),
-                    share_settings: ShareSettings::default(),
+                    share_settings: card.share_settings.clone(),
                 };
                 state.trusted_peers.push(peer.clone());
                 peer
@@ -1253,6 +1609,7 @@ impl AppRuntime {
 
     pub async fn note_peer_hello(&self, device: DeviceCard) -> Result<()> {
         let mut changed = false;
+        let mut local_share_changed = false;
         {
             let mut state = self.inner.persisted.write().await;
             if let Some(peer) = state
@@ -1263,10 +1620,15 @@ impl AppRuntime {
                 if peer.device_name != device.device_name
                     || peer.port != device.listen_port
                     || peer.supports_images != device.supports_images
+                    || peer.share_settings.share_clipboard != device.share_settings.share_clipboard
+                    || peer.share_settings.share_keyboard != device.share_settings.share_keyboard
+                    || peer.share_settings.share_mouse != device.share_settings.share_mouse
+                    || peer.share_settings.pause_all != device.share_settings.pause_all
                 {
                     peer.device_name = device.device_name.clone();
                     peer.port = device.listen_port;
                     peer.supports_images = device.supports_images;
+                    peer.share_settings = device.share_settings.clone();
                     if device.advertised_address.is_some() {
                         peer.host_hint = device.advertised_address.clone();
                     }
@@ -1274,9 +1636,34 @@ impl AppRuntime {
                     changed = true;
                 }
             }
+
+            let remote_settings_are_newer = device.share_settings_updated_at_epoch_s
+                > state.config.share_settings_updated_at_epoch_s;
+            let local_settings_differ = state.config.share_settings.share_clipboard
+                != device.share_settings.share_clipboard
+                || state.config.share_settings.share_keyboard
+                    != device.share_settings.share_keyboard
+                || state.config.share_settings.share_mouse != device.share_settings.share_mouse
+                || state.config.share_settings.pause_all != device.share_settings.pause_all;
+            if remote_settings_are_newer && local_settings_differ {
+                state.config.share_settings = device.share_settings.clone();
+                state.config.share_settings_updated_at_epoch_s =
+                    device.share_settings_updated_at_epoch_s;
+                state.updated_at_epoch_s = now_epoch_s();
+                local_share_changed = true;
+                changed = true;
+            }
         }
         if changed {
             self.save_snapshot().await?;
+            if local_share_changed && device.share_settings.pause_all {
+                self.set_control_state(ControlState::Local).await;
+            } else {
+                self.refresh_input_blocking().await;
+            }
+            if local_share_changed {
+                self.broadcast_local_hello().await;
+            }
         }
         Ok(())
     }
@@ -1331,12 +1718,109 @@ fn update_share_setting(
     }
 }
 
+fn increment_input_debug_counter(
+    counters: &mut InputDebugCounters,
+    stage: &str,
+    event: &InputEvent,
+) {
+    match (stage, event.is_keyboard()) {
+        ("local_captured", true) => counters.local_keyboard_captured += 1,
+        ("local_captured", false) => counters.local_mouse_captured += 1,
+        ("local_dropped", true) => counters.local_keyboard_dropped += 1,
+        ("local_dropped", false) => counters.local_mouse_dropped += 1,
+        ("local_sent", true) => counters.local_keyboard_sent += 1,
+        ("local_sent", false) => counters.local_mouse_sent += 1,
+        ("local_send_failed", _) => counters.local_send_failed += 1,
+        ("remote_received", true) => counters.remote_keyboard_received += 1,
+        ("remote_received", false) => counters.remote_mouse_received += 1,
+        ("remote_dropped", true) => counters.remote_keyboard_dropped += 1,
+        ("remote_dropped", false) => counters.remote_mouse_dropped += 1,
+        ("remote_injected", true) => counters.remote_keyboard_injected += 1,
+        ("remote_injected", false) => counters.remote_mouse_injected += 1,
+        ("remote_inject_failed", true) => counters.remote_keyboard_inject_failed += 1,
+        ("remote_inject_failed", false) => counters.remote_mouse_inject_failed += 1,
+        _ => {}
+    }
+}
+
+fn input_event_debug_fields(
+    event: &InputEvent,
+) -> (String, Option<String>, Option<u16>, Option<bool>) {
+    match event {
+        InputEvent::KeyDown {
+            key,
+            scan_code,
+            extended,
+        } => (
+            "key_down".to_string(),
+            Some(key.clone()),
+            *scan_code,
+            Some(*extended),
+        ),
+        InputEvent::KeyUp {
+            key,
+            scan_code,
+            extended,
+        } => (
+            "key_up".to_string(),
+            Some(key.clone()),
+            *scan_code,
+            Some(*extended),
+        ),
+        InputEvent::MouseMove { .. } => ("mouse_move".to_string(), None, None, None),
+        InputEvent::MouseButtonDown { button } => {
+            (format!("mouse_button_down:{button:?}"), None, None, None)
+        }
+        InputEvent::MouseButtonUp { button } => {
+            (format!("mouse_button_up:{button:?}"), None, None, None)
+        }
+        InputEvent::MouseWheel { .. } => ("mouse_wheel".to_string(), None, None, None),
+    }
+}
+
 fn is_emergency_return(captured: &CapturedInput) -> bool {
     matches!(
         &captured.event,
-        InputEvent::KeyDown { key } if key.eq_ignore_ascii_case("L")
+        InputEvent::KeyDown { key, .. } if key.eq_ignore_ascii_case("L")
     ) && captured.modifiers.ctrl
         && captured.modifiers.alt
+}
+
+fn held_input_key(event: &InputEvent) -> Option<String> {
+    match event {
+        InputEvent::KeyDown {
+            key,
+            scan_code,
+            extended,
+        }
+        | InputEvent::KeyUp {
+            key,
+            scan_code,
+            extended,
+        } => Some(format!("key:{key}:{scan_code:?}:{extended}")),
+        InputEvent::MouseButtonDown { button } | InputEvent::MouseButtonUp { button } => {
+            Some(format!("mouse:{button:?}"))
+        }
+        _ => None,
+    }
+}
+
+fn release_event_for(event: &InputEvent) -> Option<InputEvent> {
+    match event {
+        InputEvent::KeyDown {
+            key,
+            scan_code,
+            extended,
+        } => Some(InputEvent::KeyUp {
+            key: key.clone(),
+            scan_code: *scan_code,
+            extended: *extended,
+        }),
+        InputEvent::MouseButtonDown { button } => Some(InputEvent::MouseButtonUp {
+            button: button.clone(),
+        }),
+        _ => None,
+    }
 }
 
 fn boundary_for_position(position: MousePosition) -> Option<ScreenPosition> {
@@ -1351,6 +1835,44 @@ fn boundary_for_position(position: MousePosition) -> Option<ScreenPosition> {
         Some(ScreenPosition::Bottom)
     } else {
         None
+    }
+}
+
+fn cursor_position_for_return(source_boundary: ScreenPosition) -> Option<MousePosition> {
+    let size = crate::input::primary_screen_size()?;
+    let max_x = size.width.saturating_sub(1);
+    let max_y = size.height.saturating_sub(1);
+    let inset_x = RETURN_CURSOR_INSET_PX.min(max_x);
+    let inset_y = RETURN_CURSOR_INSET_PX.min(max_y);
+
+    match opposite_boundary(source_boundary) {
+        ScreenPosition::Left => Some(MousePosition {
+            x: inset_x,
+            y: max_y / 2,
+        }),
+        ScreenPosition::Right => Some(MousePosition {
+            x: max_x.saturating_sub(inset_x),
+            y: max_y / 2,
+        }),
+        ScreenPosition::Top => Some(MousePosition {
+            x: max_x / 2,
+            y: inset_y,
+        }),
+        ScreenPosition::Bottom => Some(MousePosition {
+            x: max_x / 2,
+            y: max_y.saturating_sub(inset_y),
+        }),
+        ScreenPosition::Center => None,
+    }
+}
+
+fn opposite_boundary(boundary: ScreenPosition) -> ScreenPosition {
+    match boundary {
+        ScreenPosition::Left => ScreenPosition::Right,
+        ScreenPosition::Right => ScreenPosition::Left,
+        ScreenPosition::Top => ScreenPosition::Bottom,
+        ScreenPosition::Bottom => ScreenPosition::Top,
+        ScreenPosition::Center => ScreenPosition::Center,
     }
 }
 
@@ -1374,6 +1896,8 @@ fn device_card_from_config(config: crate::config::AppConfig) -> DeviceCard {
         listen_port: config.listen_port,
         supports_images: config.allow_images,
         protocol_version: PROTOCOL_VERSION,
-        advertised_address: local_ip_address::local_ip().ok().map(|ip| ip.to_string()),
+        advertised_address: local_lan_address(),
+        share_settings: config.share_settings,
+        share_settings_updated_at_epoch_s: config.share_settings_updated_at_epoch_s,
     }
 }

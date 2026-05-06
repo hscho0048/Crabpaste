@@ -1,5 +1,14 @@
 (() => {
-  const { $, escapeHtml, initShell, invoke } = window.CrabpasteUI;
+  const {
+    $,
+    channelPill,
+    escapeHtml,
+    initShell,
+    invoke,
+    loadShellStatus,
+    shareSettings,
+    statusPill
+  } = window.CrabpasteUI;
 
   initShell({ activePage: "security", footer: "pair" });
 
@@ -9,41 +18,47 @@
     try {
       const peers = await invoke("get_peers");
       if (peers.length === 0) {
-        container.innerHTML = '<p class="text-slate-500 font-label text-sm md:col-span-2">No trusted devices yet.</p>';
+        container.innerHTML = '<div class="empty-state">No trusted devices.</div>';
         return;
       }
 
       container.innerHTML = peers.map((peer) => {
         const deviceId = String(peer.device_id ?? "");
-        const imageStatus = peer.supports_images ? "Images on" : "Text only";
+        const sharing = shareSettings(peer.share_settings);
         return `
-          <div class="glass-card rounded-2xl p-5 border border-white/10 relative overflow-hidden">
-            <div class="flex items-start justify-between gap-3 mb-4">
-              <div class="w-12 h-12 rounded-xl bg-surface-container-highest flex items-center justify-center border border-white/10 shrink-0">
-                <span class="material-symbols-outlined text-2xl text-primary">monitor</span>
+          <article class="device-card">
+            <div class="device-row">
+              <div class="device-main">
+                <span class="device-icon" aria-hidden="true"></span>
+                <div>
+                  <h3 class="device-name">${escapeHtml(peer.device_name)}</h3>
+                  <p class="device-meta mono">${escapeHtml(deviceId)}</p>
+                </div>
               </div>
-              <span class="px-2 py-1 bg-tertiary/10 rounded-lg text-[10px] font-label text-tertiary uppercase font-bold tracking-widest">Trusted</span>
+              ${statusPill("Trusted", "good")}
             </div>
-            <h4 class="font-headline font-bold text-base text-white">${escapeHtml(peer.device_name)}</h4>
-            <p class="text-xs text-slate-400 font-label mt-1 uppercase tracking-wider">Port ${escapeHtml(peer.port)} - ${imageStatus}</p>
-            <p class="text-[10px] text-slate-500 font-mono mt-1">${escapeHtml(deviceId.substring(0, 16))}...</p>
-            <div class="mt-4">
-              <button data-remove-peer="${escapeHtml(deviceId)}" class="w-full bg-error-container/20 text-error text-xs font-bold py-2 rounded-xl border border-error/10 hover:bg-error-container/40 transition-colors">Revoke Access</button>
+            <div class="channel-list">
+              ${channelPill("Clipboard", sharing.shareClipboard)}
+              ${channelPill("Keyboard", sharing.shareKeyboard)}
+              ${channelPill("Mouse", sharing.shareMouse)}
             </div>
-          </div>`;
+            <div class="button-row" style="margin-top: 14px;">
+              <button data-remove-peer="${escapeHtml(deviceId)}" class="button danger">Revoke</button>
+            </div>
+          </article>`;
       }).join("");
     } catch (error) {
       console.error(error);
-      container.innerHTML = '<p class="text-red-400 font-label text-sm md:col-span-2">Failed to load.</p>';
+      container.innerHTML = '<div class="empty-state">Failed to load trusted devices.</div>';
     }
   }
 
   async function removePeer(deviceId) {
-    if (!confirm("Remove this device?")) return;
+    if (!confirm("Revoke this device?")) return;
 
     try {
       await invoke("remove_peer", { deviceId });
-      await loadTrustedDevices();
+      await Promise.all([loadTrustedDevices(), loadShellStatus()]);
     } catch (error) {
       alert(`Failed: ${error}`);
     }
@@ -72,7 +87,7 @@
     status.textContent = "Pairing...";
     try {
       const name = await invoke("pair_outbound", { target, code });
-      status.textContent = `Paired with ${name}!`;
+      status.textContent = `Paired with ${name}.`;
       await loadTrustedDevices();
     } catch (error) {
       status.textContent = `Failed: ${error}`;
@@ -93,6 +108,7 @@
     if (removeButton) removePeer(removeButton.dataset.removePeer);
   });
 
+  $("open-pair").addEventListener("click", openPairModal);
   $("generate-code").addEventListener("click", generateCode);
   $("do-pair").addEventListener("click", doPair);
   $("close-pair-modal").addEventListener("click", closePairModal);

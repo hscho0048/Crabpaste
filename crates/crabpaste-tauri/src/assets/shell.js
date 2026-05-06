@@ -1,9 +1,10 @@
 (() => {
   const navItems = [
-    { id: "devices", href: "crabpaste_ui_device.html", icon: "devices", label: "Devices" },
-    { id: "streams", href: "crabpaste_ui_streams.html", icon: "dynamic_feed", label: "Streams" },
-    { id: "security", href: "crabpaste_ui_security.html", icon: "verified_user", label: "Security" },
-    { id: "settings", href: "crabpaste_ui_setting.html", icon: "settings", label: "Settings" }
+    { id: "dashboard", href: "crabpaste_ui_dashboard.html", glyph: "dashboard", label: "Dashboard" },
+    { id: "devices", href: "crabpaste_ui_device.html", glyph: "devices", label: "Devices" },
+    { id: "layout", href: "crabpaste_ui_streams.html", glyph: "layout", label: "Screen Layout" },
+    { id: "settings", href: "crabpaste_ui_setting.html", glyph: "sharing", label: "Sharing" },
+    { id: "security", href: "crabpaste_ui_security.html", glyph: "security", label: "Security" }
   ];
 
   const invoke = window.__TAURI__?.core?.invoke ?? (async () => {
@@ -24,110 +25,92 @@
     })[char]);
   }
 
-  function renderHeader(showPeerCount) {
-    const peerStatus = showPeerCount ? `
-      <div id="sync-status" class="hidden sm:flex items-center gap-3 rounded-xl border border-white/10 bg-surface-container-low px-4 py-2 mr-2">
-        <div class="h-6 w-px bg-gradient-to-b from-primary to-transparent"></div>
-        <div class="flex flex-col">
-          <span class="text-[10px] font-label text-slate-400 uppercase tracking-widest">Connected Peers</span>
-          <span class="text-xs font-bold text-tertiary" id="peer-count">0</span>
-        </div>
-      </div>` : "";
+  function shareSettings(raw) {
+    const settings = raw ?? {};
+    return {
+      shareClipboard: settings.share_clipboard ?? settings.shareClipboard ?? true,
+      shareKeyboard: settings.share_keyboard ?? settings.shareKeyboard ?? false,
+      shareMouse: settings.share_mouse ?? settings.shareMouse ?? false,
+      pauseAll: settings.pause_all ?? settings.pauseAll ?? false
+    };
+  }
 
+  function controlLabel(controlStatus) {
+    const state = controlStatus?.state ?? { state: "local" };
+    if (state.state === "remote") {
+      return controlStatus?.active_client_name
+        ? `Remote: ${controlStatus.active_client_name}`
+        : "Remote";
+    }
+    return "Local";
+  }
+
+  function statusPill(label, tone = "info") {
+    return `<span class="pill ${tone}">${escapeHtml(label)}</span>`;
+  }
+
+  function channelPill(label, enabled) {
+    return `<span class="channel ${enabled ? "on" : ""}">${escapeHtml(label)} ${enabled ? "On" : "Off"}</span>`;
+  }
+
+  function renderHeader() {
     return `
-      <header class="flex justify-between items-center px-6 h-14 w-full fixed top-0 z-50 bg-[#041329]/80 backdrop-blur-xl inner-glow-outline-variant-20">
-        <div class="flex items-center gap-3">
-          <div class="w-8 h-8 rounded-lg primary-gradient flex items-center justify-center shadow-lg shadow-primary-container/20">
-            <span class="material-symbols-outlined text-on-primary-container text-xl" style="font-variation-settings: 'FILL' 1;">content_paste</span>
-          </div>
-          <h1 class="text-xl font-bold tracking-wider text-[#00B4FF] uppercase font-headline">Crabpaste</h1>
+      <header class="titlebar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>
+            <span class="brand-name">Crabpaste</span>
+            <span class="brand-subtitle">LAN input sharing</span>
+          </span>
         </div>
-        <div class="flex items-center gap-2">
-          ${peerStatus}
-          <button data-window-action="minimize" class="p-2 text-slate-400 hover:text-white hover:bg-white/5 transition-colors rounded-lg">
-            <span class="material-symbols-outlined text-[18px]">minimize</span>
-          </button>
-          <button data-window-action="close" class="p-2 text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors rounded-lg">
-            <span class="material-symbols-outlined text-[18px]">close</span>
-          </button>
+        <div class="titlebar-actions">
+          <span id="shell-control-status" class="pill info">Local</span>
         </div>
       </header>`;
   }
 
-  function renderNavItem(item, activePage) {
-    const isActive = item.id === activePage;
-    const classes = isActive
-      ? "flex items-center gap-3 px-4 py-3 rounded-xl bg-gradient-to-r from-[#00B4FF]/20 to-transparent border-l-2 border-[#00B4FF] text-[#00B4FF] font-label uppercase text-xs tracking-widest"
-      : "flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest";
-    const fill = isActive ? " style=\"font-variation-settings: 'FILL' 1;\"" : "";
-
-    return `
-      <a class="${classes}" href="${item.href}">
-        <span class="material-symbols-outlined"${fill}>${item.icon}</span>
-        <span>${item.label}</span>
-      </a>`;
-  }
-
-  function renderFooter(kind) {
-    if (kind === "pair") {
-      return `
-        <button data-shell-action="pair" class="mt-auto mx-2 py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container shadow-lg shadow-primary-container/20 active:scale-95 transition-transform">
-          Pair New Device
-        </button>`;
-    }
-
-    if (kind === "running") {
-      return `
-        <div class="mt-auto mx-2 rounded-xl border border-tertiary/20 bg-tertiary/5 px-4 py-3">
-          <div class="flex items-center gap-2">
-            <div class="h-2 w-2 rounded-full bg-tertiary animate-pulse"></div>
-            <span class="font-label text-[10px] uppercase tracking-widest text-tertiary">Running</span>
-          </div>
-        </div>`;
-    }
-
-    return "";
-  }
-
   function renderSidebar(activePage, footer) {
+    const links = navItems.map((item) => {
+      const active = item.id === activePage ? " active" : "";
+      return `
+        <a class="nav-link${active}" href="${item.href}" title="${item.label}">
+          <span class="nav-glyph ${item.glyph}" aria-hidden="true"></span>
+          <span class="nav-label">${item.label}</span>
+        </a>`;
+    }).join("");
+
+    const footerHtml = footer === "pair"
+      ? `<button data-shell-action="pair" class="button primary" style="width:100%;">Pair device</button>`
+      : `<div class="pill good" style="width:100%; justify-content:center;">Running</div>`;
+
     return `
-      <aside class="fixed left-0 top-14 bottom-0 flex flex-col p-4 bg-[#041329] w-64 border-r border-white/5 hidden md:flex">
-        <div class="mb-8 px-2">
-          <div class="flex items-center gap-3 mb-1">
-            <div class="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center">
-              <span class="material-symbols-outlined text-primary text-sm">computer</span>
-            </div>
-            <div>
-              <p class="text-on-surface font-headline font-bold text-sm" data-sidebar-device-name>Loading...</p>
-              <p class="text-[10px] text-tertiary font-label tracking-widest uppercase">This Device</p>
-            </div>
-          </div>
+      <aside class="sidebar">
+        <div class="device-identity">
+          <p class="eyebrow">This device</p>
+          <p class="identity-name" data-sidebar-device-name>Loading...</p>
+          <p class="identity-meta" id="sidebar-bind">-</p>
         </div>
-        <nav class="flex-1 space-y-1">
-          ${navItems.map((item) => renderNavItem(item, activePage)).join("")}
-        </nav>
-        ${renderFooter(footer)}
+        <nav class="nav">${links}</nav>
+        <div class="sidebar-footer">${footerHtml}</div>
       </aside>`;
   }
 
-  async function loadSidebarDeviceName() {
+  async function loadShellStatus() {
     try {
       const info = await invoke("get_info");
+      const control = $("shell-control-status");
+      const statusLabel = controlLabel(info.control_status);
+      if (control) {
+        control.textContent = statusLabel;
+        control.className = `pill ${statusLabel === "Local" ? "info" : "warn"}`;
+      }
+
       document.querySelectorAll("[data-sidebar-device-name]").forEach((node) => {
         node.textContent = info.device.device_name;
       });
-    } catch (error) {
-      console.error(error);
-    }
-  }
 
-  async function loadPeerCount() {
-    const count = $("peer-count");
-    if (!count) return;
-
-    try {
-      const peers = await invoke("get_peers");
-      count.textContent = peers.length;
+      const bind = $("sidebar-bind");
+      if (bind) bind.textContent = info.bind_addr;
     } catch (error) {
       console.error(error);
     }
@@ -135,38 +118,48 @@
 
   function bindShellActions() {
     document.addEventListener("click", (event) => {
-      const windowButton = event.target.closest("[data-window-action]");
-      if (windowButton) {
-        const currentWindow = window.__TAURI__?.window?.getCurrent();
-        if (windowButton.dataset.windowAction === "minimize") currentWindow?.minimize();
-        if (windowButton.dataset.windowAction === "close") currentWindow?.close();
-        return;
-      }
-
-      const shellButton = event.target.closest("[data-shell-action='pair']");
-      if (shellButton) {
+      const pairButton = event.target.closest("[data-shell-action='pair']");
+      if (pairButton) {
         document.dispatchEvent(new CustomEvent("crabpaste:open-pair-modal"));
       }
     });
   }
 
-  function initShell({ activePage, footer, showPeerCount = false }) {
-    $("app-shell").innerHTML = renderHeader(showPeerCount);
-    document.querySelector("[data-app-main]").insertAdjacentHTML("afterbegin", renderSidebar(activePage, footer));
-    bindShellActions();
-    loadSidebarDeviceName();
+  function setToggle(id, enabled) {
+    const toggle = $(id);
+    if (!toggle) return;
+    toggle.classList.toggle("on", Boolean(enabled));
+    toggle.setAttribute("aria-pressed", String(Boolean(enabled)));
+  }
 
-    if (showPeerCount) {
-      loadPeerCount();
-      setInterval(loadPeerCount, 3000);
-    }
+  function renderToggle(id, enabled) {
+    return `
+      <button id="${id}" class="toggle ${enabled ? "on" : ""}" aria-pressed="${enabled ? "true" : "false"}">
+        <span class="toggle-knob"></span>
+      </button>`;
+  }
+
+  function initShell({ activePage, footer = "running" }) {
+    const shell = $("app-shell");
+    const main = document.querySelector("[data-app-main]");
+    shell.innerHTML = renderHeader();
+    main.insertAdjacentHTML("afterbegin", renderSidebar(activePage, footer));
+    bindShellActions();
+    loadShellStatus();
+    setInterval(loadShellStatus, 3000);
   }
 
   window.CrabpasteUI = {
     $,
+    channelPill,
+    controlLabel,
     escapeHtml,
     initShell,
     invoke,
-    loadSidebarDeviceName
+    loadShellStatus,
+    renderToggle,
+    setToggle,
+    shareSettings,
+    statusPill
   };
 })();

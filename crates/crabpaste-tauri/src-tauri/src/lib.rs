@@ -41,6 +41,7 @@ pub fn run() {
             commands::remove_peer,
             commands::update_preferences,
             commands::get_control_status,
+            commands::get_input_debug,
             commands::return_control_to_local,
             commands::set_control_target,
             commands::update_screen_layouts,

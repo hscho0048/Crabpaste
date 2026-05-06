@@ -1,8 +1,8 @@
 use crate::agent::AppRuntime;
 use crate::types::{
-    ControlStatus, GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse,
-    PairRequest, PairResponse, PeerPreferenceUpdate, RemovePeerRequest, SetControlTargetRequest,
-    UpdateScreenLayoutsRequest,
+    ControlStatus, DebugInjectKeyRequest, GeneratePairCodeRequest, InputEvent, OperationStatus,
+    OutboundPairRequest, PairCodeResponse, PairRequest, PairResponse, PeerPreferenceUpdate,
+    RemovePeerRequest, SetControlTargetRequest, UpdateScreenLayoutsRequest,
 };
 use axum::extract::{ws::WebSocketUpgrade, Query, State};
 use axum::http::StatusCode;
@@ -34,6 +34,8 @@ pub fn router(runtime: AppRuntime) -> Router {
         .route("/api/control/status", get(control_status))
         .route("/api/control/local", post(control_local))
         .route("/api/control/target", post(control_target))
+        .route("/api/debug/input", get(input_debug))
+        .route("/api/debug/input/key", post(debug_inject_key))
         .route("/api/layouts", post(update_screen_layouts))
         .route("/api/pair/code", post(pair_code))
         .route("/api/pair/outbound", post(pair_outbound))
@@ -85,6 +87,39 @@ async fn control_target(
         .await
         .map(Json)
         .map_err(internal_error)
+}
+
+async fn input_debug(
+    State(runtime): State<AppRuntime>,
+) -> ApiResult<crate::types::InputDebugSnapshot> {
+    Ok(Json(runtime.input_debug_snapshot().await))
+}
+
+async fn debug_inject_key(
+    Json(request): Json<DebugInjectKeyRequest>,
+) -> ApiResult<OperationStatus> {
+    if let Some(delay_ms) = request.delay_ms {
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+    }
+
+    let down = InputEvent::KeyDown {
+        key: request.key.clone(),
+        scan_code: request.scan_code,
+        extended: request.extended,
+    };
+    let up = InputEvent::KeyUp {
+        key: request.key.clone(),
+        scan_code: request.scan_code,
+        extended: request.extended,
+    };
+
+    crate::input::inject_event(&down).map_err(internal_error)?;
+    crate::input::inject_event(&up).map_err(internal_error)?;
+
+    Ok(Json(OperationStatus {
+        ok: true,
+        message: format!("injected test key {}", request.key),
+    }))
 }
 
 async fn update_screen_layouts(

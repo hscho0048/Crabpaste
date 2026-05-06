@@ -1,69 +1,76 @@
 <!DOCTYPE html>
-<html class="dark" lang="en">
+<html lang="en">
 <head>
-<meta charset="utf-8"/>
-<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>Crabpaste | Security</title>
-<script src="assets/tailwind-config.js"></script>
-<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet"/>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-<link href="assets/common.css" rel="stylesheet"/>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Crabpaste | Security</title>
+  <link href="assets/common.css" rel="stylesheet"/>
 </head>
-<body class="bg-background text-on-background font-body selection:bg-primary-container/30 min-h-screen overflow-hidden">
+<body>
 <div id="app-shell"></div>
-<main data-app-main class="pt-14 pb-20 flex min-h-screen">
-  <section class="flex-1 ml-0 md:ml-64 p-8 overflow-y-auto custom-scrollbar">
-    <div class="max-w-4xl mx-auto mb-8">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
-        Security Status
-        <span class="h-px flex-1 bg-outline-variant/30"></span>
-      </h2>
-      <div class="glass-card rounded-2xl p-6 border border-primary-container/15">
-        <div class="flex items-start gap-4">
-          <div class="w-12 h-12 rounded-2xl bg-tertiary/10 flex items-center justify-center border border-tertiary/20 shrink-0">
-            <span class="material-symbols-outlined text-tertiary text-2xl" style="font-variation-settings: 'FILL' 1;">lock</span>
-          </div>
-          <div class="flex-1">
-            <div class="flex flex-wrap items-center gap-3 mb-2">
-              <h3 class="font-headline font-bold text-on-surface text-lg">Token-Based Authentication</h3>
-              <span class="px-2.5 py-1 rounded-full bg-tertiary/10 text-[10px] font-label uppercase tracking-widest text-tertiary">Active</span>
-            </div>
-            <p class="text-sm text-on-surface-variant leading-relaxed">All connections are authenticated with secure random tokens. Only paired devices can connect.</p>
-          </div>
+<main data-app-main class="shell">
+  <section class="content scrollbar">
+    <div class="content-inner">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Security</h1>
+          <p class="page-meta">Pairing, authentication, and encrypted input events.</p>
         </div>
+        <button id="open-pair" class="button primary">Pair device</button>
       </div>
-    </div>
-    <div class="max-w-4xl mx-auto">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
-        Trusted Devices
-        <span class="h-px flex-1 bg-outline-variant/30"></span>
-      </h2>
-      <div id="trusted-devices" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <p class="text-slate-500 font-label text-sm md:col-span-2">Loading...</p>
+
+      <div class="grid three">
+        <article class="status-tile">
+          <p class="tile-label">Authentication</p>
+          <p class="tile-value">Token</p>
+          <p class="tile-note">Per trusted device</p>
+        </article>
+        <article class="status-tile">
+          <p class="tile-label">Input events</p>
+          <p class="tile-value">Encrypted</p>
+          <p class="tile-note">ChaCha20-Poly1305</p>
+        </article>
+        <article class="status-tile">
+          <p class="tile-label">Replay guard</p>
+          <p class="tile-value">Active</p>
+          <p class="tile-note">Sequence and timestamp</p>
+        </article>
       </div>
+
+      <section class="section">
+        <h2 class="section-heading">Trusted devices</h2>
+        <div id="trusted-devices" class="grid two"></div>
+      </section>
     </div>
   </section>
 </main>
-<div id="pair-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-  <div class="glass-card rounded-2xl p-8 w-full max-w-md border border-white/10">
-    <h2 class="font-headline font-bold text-xl text-on-surface mb-6">Add Trusted Device</h2>
-    <button id="generate-code" class="w-full py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container mb-4">Generate Pairing Code</button>
-    <div id="pair-code-display" class="hidden mb-4 p-4 bg-surface-container rounded-xl border border-primary/20 text-center">
-      <p class="text-[10px] text-slate-400 font-label uppercase tracking-widest mb-1">Pairing Code</p>
-      <p class="text-3xl font-headline font-bold text-primary tracking-widest" id="pair-code-text"></p>
-    </div>
-    <div class="border-t border-white/5 pt-4 space-y-2">
-      <input id="pair-target" type="text" placeholder="IP:port or device name" class="w-full bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface outline-none focus:ring-1 focus:ring-primary-container"/>
-      <div class="flex gap-2">
-        <input id="pair-code-input" type="text" placeholder="Pairing code" class="flex-1 bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface outline-none focus:ring-1 focus:ring-primary-container"/>
-        <button id="do-pair" class="px-4 py-2 primary-gradient rounded-lg font-label text-xs font-bold text-on-primary-container">Pair</button>
+
+<div id="pair-modal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <h2 class="modal-title">Pair device</h2>
+    <div class="grid">
+      <button id="generate-code" class="button primary">Generate code</button>
+      <div id="pair-code-display" class="tool-panel hidden" style="padding: 16px; text-align: center;">
+        <p class="eyebrow">Pairing code</p>
+        <p class="mono" id="pair-code-text" style="font-size: 32px; font-weight: 800; margin: 8px 0;"></p>
       </div>
-      <p id="pair-status" class="text-xs text-slate-400 font-label"></p>
+      <div class="field">
+        <label for="pair-target">Target</label>
+        <input id="pair-target" class="input" type="text" placeholder="IP:port or device name"/>
+      </div>
+      <div class="field">
+        <label for="pair-code-input">Code</label>
+        <input id="pair-code-input" class="input" type="text" placeholder="6 digits"/>
+      </div>
+      <div class="button-row">
+        <button id="do-pair" class="button primary">Pair</button>
+        <button id="close-pair-modal" class="button ghost">Close</button>
+      </div>
+      <p id="pair-status" class="status-line"></p>
     </div>
-    <button id="close-pair-modal" class="mt-4 w-full py-2 text-slate-500 hover:text-slate-300 font-label text-xs uppercase tracking-widest transition-colors">Close</button>
   </div>
 </div>
+
 <script src="assets/shell.js"></script>
 <script src="assets/security-page.js"></script>
 </body>

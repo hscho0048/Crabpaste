@@ -1,33 +1,46 @@
 <!DOCTYPE html>
-<html class="dark" lang="en">
+<html lang="en">
 <head>
-<meta charset="utf-8"/>
-<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>Crabpaste | Streams</title>
-<script src="assets/tailwind-config.js"></script>
-<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet"/>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-<link href="assets/common.css" rel="stylesheet"/>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Crabpaste | Screen Layout</title>
+  <link href="assets/common.css" rel="stylesheet"/>
 </head>
-<body class="bg-background text-on-background font-body selection:bg-primary-container/30 min-h-screen overflow-hidden">
+<body>
 <div id="app-shell"></div>
-<main data-app-main class="pt-14 pb-20 flex min-h-screen">
-  <section class="flex-1 ml-0 md:ml-64 p-8 overflow-y-auto custom-scrollbar">
-    <div class="max-w-4xl mx-auto">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
-        Live Feed
-        <span class="h-px flex-1 bg-outline-variant/30"></span>
-      </h2>
-      <div class="glass-card rounded-2xl p-8 border border-white/10 text-center">
-        <div class="w-20 h-20 rounded-full bg-surface-container-high flex items-center justify-center mx-auto mb-6 border border-white/5">
-          <span class="material-symbols-outlined text-4xl text-slate-500">history</span>
+<main data-app-main class="shell">
+  <section class="content scrollbar">
+    <div class="content-inner">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Screen layout</h1>
+          <p class="page-meta" id="layout-summary">Loading...</p>
         </div>
-        <h3 class="font-headline font-bold text-xl text-white mb-2">No Stream History</h3>
-        <p class="text-on-surface-variant max-w-sm text-sm leading-relaxed mx-auto">
-          Clipboard history is not stored yet. Copy something on a paired device and it will sync instantly, but past events are not recorded in this version.
-        </p>
-        <div id="live-events" class="mt-8 w-full max-w-lg space-y-3 mx-auto"></div>
+        <div class="button-row">
+          <button id="auto-layout" class="button">Auto place</button>
+          <button id="save-layout" class="button primary">Save layout</button>
+        </div>
+      </div>
+
+      <div class="split">
+        <section>
+          <h2 class="section-heading">Canvas</h2>
+          <div class="layout-canvas" id="layout-canvas">
+            <div class="drop-zone empty" data-position="top" style="grid-column: 2; grid-row: 1;">Top</div>
+            <div class="drop-zone empty" data-position="left" style="grid-column: 1; grid-row: 2;">Left</div>
+            <div class="host-zone" id="host-zone" style="grid-column: 2; grid-row: 2;"></div>
+            <div class="drop-zone empty" data-position="right" style="grid-column: 3; grid-row: 2;">Right</div>
+            <div class="drop-zone empty" data-position="bottom" style="grid-column: 2; grid-row: 3;">Bottom</div>
+          </div>
+        </section>
+        <aside>
+          <h2 class="section-heading">Devices</h2>
+          <div id="layout-devices" class="grid"></div>
+          <section class="section">
+            <h2 class="section-heading">Selected</h2>
+            <div id="layout-inspector" class="tool-panel" style="padding: 16px;"></div>
+          </section>
+        </aside>
       </div>
     </div>
   </section>

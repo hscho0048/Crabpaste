@@ -1,34 +1,49 @@
-# Rust
+# Rust build output
 /target/
 **/target/
 
-# Build output
+# Tauri and installer artifacts
 /dist/
 *.msi
+*.msix
 *.wixpdb
+*.exe
+*.appx
+*.appxbundle
+crates/crabpaste-tauri/src-tauri/gen/
+crates/crabpaste-tauri/src-tauri/target/
 packaging/wix/bin/
 packaging/wix/obj/
 
-# Generated files
-crates/crabpaste-tauri/src-tauri/gen/
+# Generated legal reports
 THIRD_PARTY_LICENSES.generated.md
 THIRD_PARTY_NOTICES.generated.md
 
-# Frontend dependencies/cache
+# JavaScript dependencies and caches
 node_modules/
 .vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
-# Editor
+# Logs and diagnostics
+*.log
+logs/
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Editor and IDE state
 .idea/
 .vscode/
 .claude/
 *.swp
 *.swo
 
-# OS
+# OS metadata
 .DS_Store
 Thumbs.db
-
-# Env
-.env
-.env.*
+desktop.ini

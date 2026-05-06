@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Crabpaste | Dashboard</title>
+  <link href="assets/common.css" rel="stylesheet"/>
+</head>
+<body>
+<div id="app-shell"></div>
+<main data-app-main class="shell">
+  <section class="content scrollbar">
+    <div class="content-inner">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Dashboard</h1>
+          <p class="page-meta" id="dashboard-device">Loading...</p>
+        </div>
+        <div class="button-row">
+          <button id="return-local" class="button">Return local</button>
+          <a class="button primary" href="crabpaste_ui_streams.html">Edit layout</a>
+        </div>
+      </div>
+
+      <div class="grid four">
+        <article class="status-tile">
+          <p class="tile-label">Control</p>
+          <p class="tile-value" id="tile-control">-</p>
+          <p class="tile-note" id="tile-control-note">-</p>
+        </article>
+        <article class="status-tile">
+          <p class="tile-label">Paired</p>
+          <p class="tile-value" id="tile-paired">0</p>
+          <p class="tile-note" id="tile-paired-note">Trusted devices</p>
+        </article>
+        <article class="status-tile">
+          <p class="tile-label">Nearby</p>
+          <p class="tile-value" id="tile-nearby">0</p>
+          <p class="tile-note">mDNS discovery</p>
+        </article>
+        <article class="status-tile">
+          <p class="tile-label">Sharing</p>
+          <p class="tile-value" id="tile-sharing">-</p>
+          <p class="tile-note" id="tile-sharing-note">-</p>
+        </article>
+      </div>
+
+      <section class="section">
+        <h2 class="section-heading">Sharing status</h2>
+        <div class="tool-panel" style="padding: 18px;">
+          <div class="device-row">
+            <div>
+              <p class="toggle-title">Global sharing settings</p>
+              <p class="toggle-copy">Edit these in one place so every screen reflects the same state.</p>
+            </div>
+            <a class="button primary" href="crabpaste_ui_setting.html">Manage sharing</a>
+          </div>
+          <div id="sharing-summary" class="channel-list"></div>
+        </div>
+      </section>
+
+      <section class="section split">
+        <div>
+          <h2 class="section-heading">Connected devices</h2>
+          <div id="connected-devices" class="grid"></div>
+        </div>
+        <aside>
+          <h2 class="section-heading">Recovery</h2>
+          <div class="tool-panel" style="padding: 18px;">
+            <p class="eyebrow">Emergency return</p>
+            <div class="button-row" style="margin-top: 10px;">
+              <span class="kbd">Ctrl</span>
+              <span class="kbd">Alt</span>
+              <span class="kbd">L</span>
+            </div>
+            <p class="status-line" id="recovery-status">Local control is available from this device.</p>
+          </div>
+        </aside>
+      </section>
+    </div>
+  </section>
+</main>
+<script src="assets/shell.js"></script>
+<script src="assets/dashboard-page.js"></script>
+</body>
+</html>

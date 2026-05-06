@@ -103,6 +103,10 @@ pub struct DeviceCard {
     pub supports_images: bool,
     pub protocol_version: u32,
     pub advertised_address: Option<String>,
+    #[serde(default)]
+    pub share_settings: ShareSettings,
+    #[serde(default)]
+    pub share_settings_updated_at_epoch_s: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,6 +178,59 @@ pub struct OperationStatus {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InputDebugCounters {
+    pub local_keyboard_captured: u64,
+    pub local_mouse_captured: u64,
+    pub local_keyboard_dropped: u64,
+    pub local_mouse_dropped: u64,
+    pub local_keyboard_sent: u64,
+    pub local_mouse_sent: u64,
+    pub local_send_failed: u64,
+    pub remote_keyboard_received: u64,
+    pub remote_mouse_received: u64,
+    pub remote_keyboard_dropped: u64,
+    pub remote_mouse_dropped: u64,
+    pub remote_keyboard_injected: u64,
+    pub remote_mouse_injected: u64,
+    pub remote_keyboard_inject_failed: u64,
+    pub remote_mouse_inject_failed: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputDebugEntry {
+    pub timestamp_ms: u64,
+    pub stage: String,
+    pub peer_id: Option<String>,
+    pub event_kind: String,
+    pub key: Option<String>,
+    pub scan_code: Option<u16>,
+    pub extended: Option<bool>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputDebugSnapshot {
+    pub now_epoch_ms: u64,
+    pub control_status: ControlStatus,
+    pub share_settings: ShareSettings,
+    pub active_connection_ids: Vec<String>,
+    pub counters: InputDebugCounters,
+    pub recent: Vec<InputDebugEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugInjectKeyRequest {
+    pub key: String,
+    #[serde(default)]
+    pub scan_code: Option<u16>,
+    #[serde(default)]
+    pub extended: bool,
+    #[serde(default)]
+    pub delay_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClipItem {
@@ -208,12 +265,34 @@ pub enum MouseButton {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InputEvent {
-    KeyDown { key: String },
-    KeyUp { key: String },
-    MouseMove { dx: i32, dy: i32 },
-    MouseButtonDown { button: MouseButton },
-    MouseButtonUp { button: MouseButton },
-    MouseWheel { delta_x: i32, delta_y: i32 },
+    KeyDown {
+        key: String,
+        #[serde(default)]
+        scan_code: Option<u16>,
+        #[serde(default)]
+        extended: bool,
+    },
+    KeyUp {
+        key: String,
+        #[serde(default)]
+        scan_code: Option<u16>,
+        #[serde(default)]
+        extended: bool,
+    },
+    MouseMove {
+        dx: i32,
+        dy: i32,
+    },
+    MouseButtonDown {
+        button: MouseButton,
+    },
+    MouseButtonUp {
+        button: MouseButton,
+    },
+    MouseWheel {
+        delta_x: i32,
+        delta_y: i32,
+    },
 }
 
 impl InputEvent {
@@ -248,12 +327,34 @@ pub struct SecureInputPacket {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEnvelope {
-    Hello { device: DeviceCard },
-    Clipboard { message: ClipboardMessage },
-    Input { packet: InputPacket },
-    SecureInput { packet: SecureInputPacket },
-    Ping { ts: u64 },
-    Pong { ts: u64 },
+    Hello {
+        device: DeviceCard,
+    },
+    Clipboard {
+        message: ClipboardMessage,
+    },
+    Input {
+        packet: InputPacket,
+    },
+    SecureInput {
+        packet: SecureInputPacket,
+    },
+    ControlHandoff {
+        source_device_id: String,
+        target_device_id: String,
+        boundary: ScreenPosition,
+    },
+    ControlReturn {
+        source_device_id: String,
+        target_device_id: String,
+        boundary: ScreenPosition,
+    },
+    Ping {
+        ts: u64,
+    },
+    Pong {
+        ts: u64,
+    },
     Unpair,
 }
 
@@ -296,7 +397,12 @@ mod tests {
 
     #[test]
     fn input_event_reports_keyboard_or_mouse_category() {
-        assert!(InputEvent::KeyDown { key: "A".into() }.is_keyboard());
+        assert!(InputEvent::KeyDown {
+            key: "A".into(),
+            scan_code: None,
+            extended: false,
+        }
+        .is_keyboard());
         assert!(!InputEvent::MouseMove { dx: 1, dy: 0 }.is_keyboard());
         assert!(InputEvent::MouseWheel {
             delta_x: 0,

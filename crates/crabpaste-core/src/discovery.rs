@@ -1,6 +1,6 @@
 use crate::agent::AppRuntime;
 use crate::types::DiscoveredPeer;
-use crate::util::{now_epoch_s, sanitize_dns_label};
+use crate::util::{local_lan_ip, normalize_reachable_address, now_epoch_s, sanitize_dns_label};
 use anyhow::{Context, Result};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::net::IpAddr;
@@ -15,8 +15,9 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
     let daemon = ServiceDaemon::new().context("failed to start mDNS daemon")?;
 
     let card = runtime.local_card().await;
-    let local_ip =
-        local_ip_address::local_ip().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let local_ip = local_lan_ip()
+        .or_else(|| local_ip_address::local_ip().ok())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let host_name = format!(
         "{}-{}.local.",
         sanitize_dns_label(&card.device_name),
@@ -73,8 +74,7 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
                     let addresses = service
                         .get_addresses()
                         .iter()
-                        .filter(|ip| !ip.is_loopback())
-                        .map(|ip| ip.to_ip_addr().to_string())
+                        .filter_map(|ip| normalize_reachable_address(&ip.to_ip_addr().to_string()))
                         .collect::<Vec<_>>();
 
                     let discovered = DiscoveredPeer {

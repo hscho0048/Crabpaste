@@ -1,7 +1,8 @@
 use crate::AppState;
 use crabpaste_core::types::{
-    ControlStatus, DiscoveredPeer, GeneratePairCodeRequest, LocalAgentInfo, OutboundPairRequest,
-    PairCodeResponse, PeerPreferenceUpdate, PreferenceUpdate, ScreenLayout, TrustedPeer,
+    ControlStatus, DiscoveredPeer, GeneratePairCodeRequest, InputDebugSnapshot, LocalAgentInfo,
+    OutboundPairRequest, PairCodeResponse, PeerPreferenceUpdate, PreferenceUpdate, ScreenLayout,
+    TrustedPeer,
 };
 use tauri::State;
 
@@ -71,6 +72,11 @@ pub async fn update_preferences(
 #[tauri::command]
 pub async fn get_control_status(state: State<'_, AppState>) -> Result<ControlStatus, String> {
     Ok(state.runtime.control_status().await)
+}
+
+#[tauri::command]
+pub async fn get_input_debug(state: State<'_, AppState>) -> Result<InputDebugSnapshot, String> {
+    Ok(state.runtime.input_debug_snapshot().await)
 }
 
 #[tauri::command]
