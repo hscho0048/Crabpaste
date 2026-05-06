@@ -1,5 +1,6 @@
 use crate::agent::{AppRuntime, OutboundPlan};
 use crate::types::WsEnvelope;
+use crate::util::host_for_url;
 use anyhow::{Context, Result};
 use axum::extract::ws::{Message as AxumMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -29,26 +30,14 @@ pub async fn handle_inbound_socket(
     socket: WebSocket,
 ) -> Result<()> {
     let (mut writer, mut reader) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<WsEnvelope>();
-
-    runtime
-        .register_connection(peer_id.clone(), tx.clone())
-        .await;
-    runtime.clear_connecting(&peer_id).await;
-    let _ = tx.send(WsEnvelope::Hello {
-        device: runtime.local_card().await,
-    });
+    let mut rx = open_peer_session(&runtime, &peer_id).await;
 
     let peer_for_writer = peer_id.clone();
     let runtime_for_writer = runtime.clone();
     let writer_task = tokio::spawn(async move {
         while let Some(envelope) = rx.recv().await {
-            let payload = match serde_json::to_string(&envelope) {
-                Ok(payload) => payload,
-                Err(err) => {
-                    tracing::warn!("failed to serialize outbound websocket message: {err}");
-                    continue;
-                }
+            let Some(payload) = serialize_envelope(&envelope) else {
+                continue;
             };
 
             if writer
@@ -102,26 +91,14 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
     let (mut writer, mut reader) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<WsEnvelope>();
-
-    runtime
-        .register_connection(peer_id.clone(), tx.clone())
-        .await;
-    runtime.clear_connecting(&peer_id).await;
-    let _ = tx.send(WsEnvelope::Hello {
-        device: runtime.local_card().await,
-    });
+    let mut rx = open_peer_session(&runtime, &peer_id).await;
 
     let runtime_for_writer = runtime.clone();
     let peer_for_writer = peer_id.clone();
     let writer_task = tokio::spawn(async move {
         while let Some(envelope) = rx.recv().await {
-            let payload = match serde_json::to_string(&envelope) {
-                Ok(payload) => payload,
-                Err(err) => {
-                    tracing::warn!("failed to serialize outbound websocket message: {err}");
-                    continue;
-                }
+            let Some(payload) = serialize_envelope(&envelope) else {
+                continue;
             };
 
             if writer
@@ -180,10 +157,29 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
     Ok(())
 }
 
-fn host_for_url(host: &str) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
+async fn open_peer_session(
+    runtime: &AppRuntime,
+    peer_id: &str,
+) -> mpsc::UnboundedReceiver<WsEnvelope> {
+    let (tx, rx) = mpsc::unbounded_channel::<WsEnvelope>();
+
+    runtime
+        .register_connection(peer_id.to_string(), tx.clone())
+        .await;
+    runtime.clear_connecting(peer_id).await;
+    let _ = tx.send(WsEnvelope::Hello {
+        device: runtime.local_card().await,
+    });
+
+    rx
+}
+
+fn serialize_envelope(envelope: &WsEnvelope) -> Option<String> {
+    match serde_json::to_string(envelope) {
+        Ok(payload) => Some(payload),
+        Err(err) => {
+            tracing::warn!("failed to serialize outbound websocket message: {err}");
+            None
+        }
     }
 }

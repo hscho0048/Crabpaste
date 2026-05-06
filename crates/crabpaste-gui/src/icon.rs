@@ -33,41 +33,91 @@ fn build_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
         }
     }
 
-    draw_rounded_rect(&mut rgba, size, 15, 14, 24, 30, 6, [245, 247, 250, 255]);
-    draw_rounded_rect(&mut rgba, size, 27, 20, 24, 30, 6, [255, 255, 255, 255]);
+    draw_rounded_rect(
+        &mut rgba,
+        size,
+        Rect::new(15, 14, 24, 30),
+        6,
+        [245, 247, 250, 255],
+    );
+    draw_rounded_rect(
+        &mut rgba,
+        size,
+        Rect::new(27, 20, 24, 30),
+        6,
+        [255, 255, 255, 255],
+    );
 
-    draw_rect(&mut rgba, size, 20, 24, 14, 3, [24, 83, 191, 255]);
-    draw_rect(&mut rgba, size, 20, 30, 14, 3, [24, 83, 191, 180]);
-    draw_rect(&mut rgba, size, 32, 28, 14, 3, [16, 163, 127, 255]);
-    draw_rect(&mut rgba, size, 32, 34, 14, 3, [16, 163, 127, 180]);
+    draw_rect(
+        &mut rgba,
+        size,
+        Rect::new(20, 24, 14, 3),
+        [24, 83, 191, 255],
+    );
+    draw_rect(
+        &mut rgba,
+        size,
+        Rect::new(20, 30, 14, 3),
+        [24, 83, 191, 180],
+    );
+    draw_rect(
+        &mut rgba,
+        size,
+        Rect::new(32, 28, 14, 3),
+        [16, 163, 127, 255],
+    );
+    draw_rect(
+        &mut rgba,
+        size,
+        Rect::new(32, 34, 14, 3),
+        [16, 163, 127, 180],
+    );
 
     (rgba, size, size)
 }
 
-fn draw_rect(rgba: &mut [u8], size: u32, x: u32, y: u32, width: u32, height: u32, color: [u8; 4]) {
-    for yy in y..(y + height).min(size) {
-        for xx in x..(x + width).min(size) {
+#[derive(Clone, Copy)]
+struct Rect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl Rect {
+    fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn x_end(self, size: u32) -> u32 {
+        (self.x + self.width).min(size)
+    }
+
+    fn y_end(self, size: u32) -> u32 {
+        (self.y + self.height).min(size)
+    }
+}
+
+fn draw_rect(rgba: &mut [u8], size: u32, rect: Rect, color: [u8; 4]) {
+    for yy in rect.y..rect.y_end(size) {
+        for xx in rect.x..rect.x_end(size) {
             set_pixel(rgba, size, xx, yy, color);
         }
     }
 }
 
-fn draw_rounded_rect(
-    rgba: &mut [u8],
-    size: u32,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-    radius: u32,
-    color: [u8; 4],
-) {
-    for yy in y..(y + height).min(size) {
-        for xx in x..(x + width).min(size) {
-            let local_x = xx.saturating_sub(x);
-            let local_y = yy.saturating_sub(y);
-            let within_x = local_x >= radius && local_x + radius < width;
-            let within_y = local_y >= radius && local_y + radius < height;
+fn draw_rounded_rect(rgba: &mut [u8], size: u32, rect: Rect, radius: u32, color: [u8; 4]) {
+    for yy in rect.y..rect.y_end(size) {
+        for xx in rect.x..rect.x_end(size) {
+            let local_x = xx.saturating_sub(rect.x);
+            let local_y = yy.saturating_sub(rect.y);
+            let within_x = local_x >= radius && local_x + radius < rect.width;
+            let within_y = local_y >= radius && local_y + radius < rect.height;
 
             let should_fill = if within_x || within_y {
                 true
@@ -75,12 +125,12 @@ fn draw_rounded_rect(
                 let corner_x = if local_x < radius {
                     radius - local_x
                 } else {
-                    local_x + radius + 1 - width
+                    local_x + radius + 1 - rect.width
                 };
                 let corner_y = if local_y < radius {
                     radius - local_y
                 } else {
-                    local_y + radius + 1 - height
+                    local_y + radius + 1 - rect.height
                 };
                 corner_x * corner_x + corner_y * corner_y <= radius * radius
             };

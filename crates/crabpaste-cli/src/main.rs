@@ -1,13 +1,13 @@
+mod client;
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use crabpaste_core::config::load_or_create_state;
+use client::LocalAgentClient;
 use crabpaste_core::types::{
     self, GeneratePairCodeRequest, LocalAgentInfo, OperationStatus, OutboundPairRequest,
     PairCodeResponse, PairResponse, RemovePeerRequest,
 };
 use crabpaste_core::{launch_embedded_agent, LaunchOptions};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -103,8 +103,8 @@ async fn main() -> Result<()> {
             disable_images,
         } => run_agent(bind, port, name, poll_ms, disable_images).await,
         Commands::Info { local } => {
-            let base = local_base_url(local)?;
-            let info: LocalAgentInfo = get_json(&base, "/api/info").await?;
+            let client = LocalAgentClient::from_override(local)?;
+            let info: LocalAgentInfo = client.get("/api/info").await?;
             println!("device_id      : {}", info.device.device_id);
             println!("device_name    : {}", info.device.device_name);
             println!("bind_addr      : {}", info.bind_addr);
@@ -120,8 +120,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Devices { local } => {
-            let base = local_base_url(local)?;
-            let devices: Vec<types::DiscoveredPeer> = get_json(&base, "/api/discovered").await?;
+            let client = LocalAgentClient::from_override(local)?;
+            let devices: Vec<types::DiscoveredPeer> = client.get("/api/discovered").await?;
             if devices.is_empty() {
                 println!("No devices found.");
             } else {
@@ -145,8 +145,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Peers { local } => {
-            let base = local_base_url(local)?;
-            let peers: Vec<types::TrustedPeer> = get_json(&base, "/api/peers").await?;
+            let client = LocalAgentClient::from_override(local)?;
+            let peers: Vec<types::TrustedPeer> = client.get("/api/peers").await?;
             if peers.is_empty() {
                 println!("No paired devices.");
             } else {
@@ -164,15 +164,15 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::PairingCode { local, ttl } => {
-            let base = local_base_url(local)?;
-            let response: PairCodeResponse = post_json(
-                &base,
-                "/api/pair/code",
-                &GeneratePairCodeRequest {
-                    ttl_secs: Some(ttl),
-                },
-            )
-            .await?;
+            let client = LocalAgentClient::from_override(local)?;
+            let response: PairCodeResponse = client
+                .post(
+                    "/api/pair/code",
+                    &GeneratePairCodeRequest {
+                        ttl_secs: Some(ttl),
+                    },
+                )
+                .await?;
             println!("pairing_code   : {}", response.code);
             println!("expires_epoch  : {}", response.expires_at_epoch_s);
             Ok(())
@@ -182,13 +182,10 @@ async fn main() -> Result<()> {
             target,
             code,
         } => {
-            let base = local_base_url(local)?;
-            let response: PairResponse = post_json(
-                &base,
-                "/api/pair/outbound",
-                &OutboundPairRequest { target, code },
-            )
-            .await?;
+            let client = LocalAgentClient::from_override(local)?;
+            let response: PairResponse = client
+                .post("/api/pair/outbound", &OutboundPairRequest { target, code })
+                .await?;
             println!(
                 "paired         : {} ({})",
                 response.responder_card.device_name, response.responder_card.device_id
@@ -204,9 +201,10 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Unpair { local, device_id } => {
-            let base = local_base_url(local)?;
-            let response: OperationStatus =
-                post_json(&base, "/api/peers/remove", &RemovePeerRequest { device_id }).await?;
+            let client = LocalAgentClient::from_override(local)?;
+            let response: OperationStatus = client
+                .post("/api/peers/remove", &RemovePeerRequest { device_id })
+                .await?;
             println!("{}", response.message);
             Ok(())
         }
@@ -250,62 +248,4 @@ async fn run_agent(
     tracing::info!("shutdown signal received");
     agent.shutdown().await;
     Ok(())
-}
-
-fn local_base_url(override_url: Option<String>) -> Result<String> {
-    if let Some(url) = override_url {
-        if url.starts_with("http://") || url.starts_with("https://") {
-            return Ok(url.trim_end_matches('/').to_string());
-        }
-        return Ok(format!("http://{}", url.trim_end_matches('/')));
-    }
-
-    let (_, state) = load_or_create_state()?;
-    Ok(format!("http://127.0.0.1:{}", state.config.listen_port))
-}
-
-async fn get_json<T>(base: &str, path: &str) -> Result<T>
-where
-    T: DeserializeOwned,
-{
-    let url = format!("{}{}", base.trim_end_matches('/'), path);
-    let response = reqwest::Client::new()
-        .get(url)
-        .send()
-        .await
-        .context("failed to reach local crabpaste agent")?;
-
-    decode_response(response).await
-}
-
-async fn post_json<Req, Res>(base: &str, path: &str, body: &Req) -> Result<Res>
-where
-    Req: Serialize + ?Sized,
-    Res: DeserializeOwned,
-{
-    let url = format!("{}{}", base.trim_end_matches('/'), path);
-    let response = reqwest::Client::new()
-        .post(url)
-        .json(body)
-        .send()
-        .await
-        .context("failed to reach local crabpaste agent")?;
-
-    decode_response(response).await
-}
-
-async fn decode_response<T>(response: reqwest::Response) -> Result<T>
-where
-    T: DeserializeOwned,
-{
-    if response.status().is_success() {
-        response
-            .json::<T>()
-            .await
-            .context("failed to parse JSON response")
-    } else {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        anyhow::bail!("agent returned {status}: {text}")
-    }
 }

@@ -4,90 +4,21 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>Crabpaste | Security</title>
+<script src="assets/tailwind-config.js"></script>
 <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet"/>
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-<script id="tailwind-config">
-  tailwind.config = {
-    darkMode: "class",
-    theme: {
-      extend: {
-        colors: {
-          "background": "#041329", "surface": "#041329", "surface-dim": "#041329",
-          "surface-container-lowest": "#010e24", "surface-container-low": "#0d1c32",
-          "surface-container": "#112036", "surface-container-high": "#1c2a41",
-          "surface-container-highest": "#27354c", "surface-bright": "#2c3951",
-          "surface-variant": "#27354c", "surface-tint": "#89ceff",
-          "on-surface": "#d6e3ff", "on-surface-variant": "#bdc8d2",
-          "on-background": "#d6e3ff", "inverse-surface": "#d6e3ff", "inverse-on-surface": "#233148",
-          "primary": "#89ceff", "primary-container": "#00b4ff", "primary-fixed": "#c9e6ff",
-          "primary-fixed-dim": "#89ceff", "on-primary": "#00344d", "on-primary-container": "#004361",
-          "on-primary-fixed": "#001e2f", "on-primary-fixed-variant": "#004c6e", "inverse-primary": "#006591",
-          "secondary": "#b6c6ed", "secondary-container": "#374767", "secondary-fixed": "#d8e2ff",
-          "secondary-fixed-dim": "#b6c6ed", "on-secondary": "#20304f", "on-secondary-container": "#a5b5db",
-          "on-secondary-fixed": "#091b39", "on-secondary-fixed-variant": "#374767",
-          "tertiary": "#78dc77", "tertiary-container": "#5bbe5d", "tertiary-fixed": "#94f990",
-          "tertiary-fixed-dim": "#78dc77", "on-tertiary": "#00390a", "on-tertiary-container": "#004910",
-          "on-tertiary-fixed": "#002204", "on-tertiary-fixed-variant": "#005313",
-          "error": "#ffb4ab", "error-container": "#93000a", "on-error": "#690005", "on-error-container": "#ffdad6",
-          "outline": "#87929c", "outline-variant": "#3e4851"
-        },
-        borderRadius: { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" },
-        fontFamily: { "headline": ["Manrope"], "body": ["Inter"], "label": ["Space Grotesk"] }
-      }
-    }
-  }
-</script>
-<style>
-  .inner-glow-outline-variant-20 { box-shadow: inset 0 0 0 1px rgba(62, 72, 81, 0.2); }
-  .glass-card { background: rgba(39, 53, 76, 0.6); backdrop-filter: blur(20px); }
-  .primary-gradient { background: linear-gradient(135deg, #89ceff 0%, #00b4ff 100%); }
-  .custom-scrollbar::-webkit-scrollbar { width: 4px; }
-  .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-  .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(137, 206, 255, 0.2); border-radius: 10px; }
-</style>
+<link href="assets/common.css" rel="stylesheet"/>
 </head>
 <body class="bg-background text-on-background font-body selection:bg-primary-container/30 min-h-screen overflow-hidden">
-<header class="flex justify-between items-center px-6 h-14 w-full fixed top-0 z-50 bg-[#041329]/80 backdrop-blur-xl inner-glow-outline-variant-20">
-  <div class="flex items-center gap-3">
-    <div class="w-8 h-8 rounded-lg primary-gradient flex items-center justify-center shadow-lg shadow-primary-container/20">
-      <span class="material-symbols-outlined text-on-primary-container text-xl" style="font-variation-settings: 'FILL' 1;">content_paste</span>
-    </div>
-    <h1 class="text-xl font-bold tracking-wider text-[#00B4FF] uppercase font-headline">Crabpaste</h1>
-  </div>
-  <div class="flex items-center gap-2">
-    <button onclick="window.__TAURI__?.window?.getCurrent().minimize()" class="p-2 text-slate-400 hover:text-white hover:bg-white/5 transition-colors rounded-lg">
-      <span class="material-symbols-outlined text-[18px]">minimize</span>
-    </button>
-    <button onclick="window.__TAURI__?.window?.getCurrent().close()" class="p-2 text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors rounded-lg">
-      <span class="material-symbols-outlined text-[18px]">close</span>
-    </button>
-  </div>
-</header>
-<main class="pt-14 pb-20 flex min-h-screen">
-  <aside class="fixed left-0 top-14 bottom-0 flex flex-col p-4 bg-[#041329] w-64 border-r border-white/5 hidden md:flex">
-    <div class="mb-8 px-2">
-      <div class="flex items-center gap-3 mb-1">
-        <div class="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center">
-          <span class="material-symbols-outlined text-primary text-sm">computer</span>
-        </div>
-        <div>
-          <p class="text-on-surface font-headline font-bold text-sm" id="sidebar-device-name">Loading...</p>
-          <p class="text-[10px] text-tertiary font-label tracking-widest uppercase">This Device</p>
-        </div>
-      </div>
-    </div>
-    <nav class="flex-1 space-y-1">
-      <a class="flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest" href="crabpaste_ui_device.html"><span class="material-symbols-outlined">devices</span><span>Devices</span></a>
-      <a class="flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest" href="crabpaste_ui_streams.html"><span class="material-symbols-outlined">dynamic_feed</span><span>Streams</span></a>
-      <a class="flex items-center gap-3 px-4 py-3 rounded-xl bg-gradient-to-r from-[#00B4FF]/20 to-transparent border-l-2 border-[#00B4FF] text-[#00B4FF] font-label uppercase text-xs tracking-widest" href="crabpaste_ui_security.html"><span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">verified_user</span><span>Security</span></a>
-      <a class="flex items-center gap-3 px-4 py-3 rounded-xl text-slate-500 hover:text-slate-300 hover:bg-white/5 font-label uppercase text-xs tracking-widest" href="crabpaste_ui_setting.html"><span class="material-symbols-outlined">settings</span><span>Settings</span></a>
-    </nav>
-    <button onclick="openPairModal()" class="mt-auto mx-2 py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container shadow-lg shadow-primary-container/20 active:scale-95 transition-transform">Pair New Device</button>
-  </aside>
+<div id="app-shell"></div>
+<main data-app-main class="pt-14 pb-20 flex min-h-screen">
   <section class="flex-1 ml-0 md:ml-64 p-8 overflow-y-auto custom-scrollbar">
     <div class="max-w-4xl mx-auto mb-8">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">Security Status<span class="h-px flex-1 bg-outline-variant/30"></span></h2>
+      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
+        Security Status
+        <span class="h-px flex-1 bg-outline-variant/30"></span>
+      </h2>
       <div class="glass-card rounded-2xl p-6 border border-primary-container/15">
         <div class="flex items-start gap-4">
           <div class="w-12 h-12 rounded-2xl bg-tertiary/10 flex items-center justify-center border border-tertiary/20 shrink-0">
@@ -104,7 +35,10 @@
       </div>
     </div>
     <div class="max-w-4xl mx-auto">
-      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">Trusted Devices<span class="h-px flex-1 bg-outline-variant/30"></span></h2>
+      <h2 class="font-label text-xs uppercase tracking-[0.2em] text-outline mb-4 flex items-center gap-2">
+        Trusted Devices
+        <span class="h-px flex-1 bg-outline-variant/30"></span>
+      </h2>
       <div id="trusted-devices" class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <p class="text-slate-500 font-label text-sm md:col-span-2">Loading...</p>
       </div>
@@ -114,7 +48,7 @@
 <div id="pair-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
   <div class="glass-card rounded-2xl p-8 w-full max-w-md border border-white/10">
     <h2 class="font-headline font-bold text-xl text-on-surface mb-6">Add Trusted Device</h2>
-    <button onclick="generateCode()" class="w-full py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container mb-4">Generate Pairing Code</button>
+    <button id="generate-code" class="w-full py-3 primary-gradient rounded-xl font-label text-xs font-bold uppercase tracking-widest text-on-primary-container mb-4">Generate Pairing Code</button>
     <div id="pair-code-display" class="hidden mb-4 p-4 bg-surface-container rounded-xl border border-primary/20 text-center">
       <p class="text-[10px] text-slate-400 font-label uppercase tracking-widest mb-1">Pairing Code</p>
       <p class="text-3xl font-headline font-bold text-primary tracking-widest" id="pair-code-text"></p>
@@ -123,80 +57,14 @@
       <input id="pair-target" type="text" placeholder="IP:port or device name" class="w-full bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface outline-none focus:ring-1 focus:ring-primary-container"/>
       <div class="flex gap-2">
         <input id="pair-code-input" type="text" placeholder="Pairing code" class="flex-1 bg-surface-container-lowest border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface outline-none focus:ring-1 focus:ring-primary-container"/>
-        <button onclick="doPair()" class="px-4 py-2 primary-gradient rounded-lg font-label text-xs font-bold text-on-primary-container">Pair</button>
+        <button id="do-pair" class="px-4 py-2 primary-gradient rounded-lg font-label text-xs font-bold text-on-primary-container">Pair</button>
       </div>
       <p id="pair-status" class="text-xs text-slate-400 font-label"></p>
     </div>
-    <button onclick="closePairModal()" class="mt-4 w-full py-2 text-slate-500 hover:text-slate-300 font-label text-xs uppercase tracking-widest transition-colors">Close</button>
+    <button id="close-pair-modal" class="mt-4 w-full py-2 text-slate-500 hover:text-slate-300 font-label text-xs uppercase tracking-widest transition-colors">Close</button>
   </div>
 </div>
-<script>
-const { invoke } = window.__TAURI__?.core ?? { invoke: async () => {} };
-async function loadInfo() {
-  try {
-    const info = await invoke('get_info');
-    document.getElementById('sidebar-device-name').textContent = info.device.device_name;
-  } catch (e) {}
-}
-async function loadTrustedDevices() {
-  const container = document.getElementById('trusted-devices');
-  try {
-    const peers = await invoke('get_peers');
-    if (peers.length === 0) {
-      container.innerHTML = '<p class="text-slate-500 font-label text-sm md:col-span-2">No trusted devices yet.</p>';
-      return;
-    }
-    container.innerHTML = peers.map(peer => `
-      <div class="glass-card rounded-2xl p-5 border border-white/10 relative overflow-hidden">
-        <div class="flex items-start justify-between gap-3 mb-4">
-          <div class="w-12 h-12 rounded-xl bg-surface-container-highest flex items-center justify-center border border-white/10 shrink-0">
-            <span class="material-symbols-outlined text-2xl text-primary">monitor</span>
-          </div>
-          <span class="px-2 py-1 bg-tertiary/10 rounded-lg text-[10px] font-label text-tertiary uppercase font-bold tracking-widest">Trusted</span>
-        </div>
-        <h4 class="font-headline font-bold text-base text-white">${peer.device_name}</h4>
-        <p class="text-xs text-slate-400 font-label mt-1 uppercase tracking-wider">Port ${peer.port} • ${peer.supports_images ? 'Images on' : 'Text only'}</p>
-        <p class="text-[10px] text-slate-500 font-mono mt-1">${peer.device_id.substring(0, 16)}...</p>
-        <div class="mt-4">
-          <button onclick="removePeer('${peer.device_id}')" class="w-full bg-error-container/20 text-error text-xs font-bold py-2 rounded-xl border border-error/10 hover:bg-error-container/40 transition-colors">Revoke Access</button>
-        </div>
-      </div>
-    `).join('');
-  } catch (e) {
-    container.innerHTML = '<p class="text-red-400 font-label text-sm md:col-span-2">Failed to load.</p>';
-  }
-}
-async function removePeer(deviceId) {
-  if (!confirm('Remove this device?')) return;
-  try {
-    await invoke('remove_peer', { deviceId });
-    await loadTrustedDevices();
-  } catch (e) { alert('Failed: ' + e); }
-}
-async function generateCode() {
-  try {
-    const resp = await invoke('generate_pair_code', { ttlSecs: 300 });
-    document.getElementById('pair-code-text').textContent = resp.code;
-    document.getElementById('pair-code-display').classList.remove('hidden');
-  } catch (e) { alert('Failed: ' + e); }
-}
-async function doPair() {
-  const target = document.getElementById('pair-target').value.trim();
-  const code = document.getElementById('pair-code-input').value.trim();
-  const status = document.getElementById('pair-status');
-  if (!target || !code) { status.textContent = 'Enter target and code.'; return; }
-  status.textContent = 'Pairing...';
-  try {
-    const name = await invoke('pair_outbound', { target, code });
-    status.textContent = `Paired with ${name}!`;
-    await loadTrustedDevices();
-  } catch (e) { status.textContent = 'Failed: ' + e; }
-}
-function openPairModal() { document.getElementById('pair-modal').classList.remove('hidden'); }
-function closePairModal() { document.getElementById('pair-modal').classList.add('hidden'); }
-loadInfo();
-loadTrustedDevices();
-setInterval(loadTrustedDevices, 3000);
-</script>
+<script src="assets/shell.js"></script>
+<script src="assets/security-page.js"></script>
 </body>
 </html>

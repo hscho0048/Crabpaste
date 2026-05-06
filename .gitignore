@@ -1,15 +1,22 @@
 # Rust
-/target
-Cargo.lock
+/target/
+**/target/
 
 # Build output
-dist/
+/dist/
+*.msi
+*.wixpdb
 packaging/wix/bin/
 packaging/wix/obj/
 
 # Generated files
+crates/crabpaste-tauri/src-tauri/gen/
 THIRD_PARTY_LICENSES.generated.md
 THIRD_PARTY_NOTICES.generated.md
+
+# Frontend dependencies/cache
+node_modules/
+.vite/
 
 # Editor
 .idea/
@@ -24,3 +31,4 @@ Thumbs.db
 
 # Env
 .env
+.env.*

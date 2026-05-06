@@ -8,7 +8,8 @@ use crate::types::{
     PairResponse, TrustedPeer, WsEnvelope, PROTOCOL_VERSION,
 };
 use crate::util::{
-    choose_primary_address, now_epoch_s, parse_host_port, random_pair_code, random_token,
+    choose_primary_address, host_for_url, now_epoch_s, parse_host_port, random_pair_code,
+    random_token,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -90,29 +91,13 @@ impl AppRuntime {
 
     pub async fn local_card(&self) -> DeviceCard {
         let config = self.inner.persisted.read().await.config.clone();
-        let advertised_address = local_ip_address::local_ip().ok().map(|ip| ip.to_string());
-        DeviceCard {
-            device_id: config.device_id,
-            device_name: config.device_name,
-            listen_port: config.listen_port,
-            supports_images: config.allow_images,
-            protocol_version: PROTOCOL_VERSION,
-            advertised_address,
-        }
+        device_card_from_config(config)
     }
 
     pub async fn local_info(&self) -> LocalAgentInfo {
         let config = self.inner.persisted.read().await.config.clone();
-        let advertised_address = local_ip_address::local_ip().ok().map(|ip| ip.to_string());
         LocalAgentInfo {
-            device: DeviceCard {
-                device_id: config.device_id.clone(),
-                device_name: config.device_name.clone(),
-                listen_port: config.listen_port,
-                supports_images: config.allow_images,
-                protocol_version: PROTOCOL_VERSION,
-                advertised_address,
-            },
+            device: device_card_from_config(config.clone()),
             bind_addr: format!("{}:{}", config.listen_addr, config.listen_port),
             poll_interval_ms: config.poll_interval_ms,
         }
@@ -571,10 +556,9 @@ impl AppRuntime {
         expected_inbound_token: String,
         outbound_token: String,
     ) -> Result<TrustedPeer> {
-        let mut updated: Option<TrustedPeer> = None;
-        {
+        let updated = {
             let mut state = self.inner.persisted.write().await;
-            if let Some(peer) = state
+            let updated = if let Some(peer) = state
                 .trusted_peers
                 .iter_mut()
                 .find(|peer| peer.device_id == card.device_id)
@@ -585,7 +569,7 @@ impl AppRuntime {
                 peer.host_hint = host_hint.clone().or_else(|| peer.host_hint.clone());
                 peer.expected_inbound_token = expected_inbound_token.clone();
                 peer.outbound_token = outbound_token.clone();
-                updated = Some(peer.clone());
+                peer.clone()
             } else {
                 let peer = TrustedPeer {
                     device_id: card.device_id.clone(),
@@ -598,12 +582,13 @@ impl AppRuntime {
                     paired_at_epoch_s: now_epoch_s(),
                 };
                 state.trusted_peers.push(peer.clone());
-                updated = Some(peer);
-            }
+                peer
+            };
             state.updated_at_epoch_s = now_epoch_s();
-        }
+            updated
+        };
         self.save_snapshot().await?;
-        Ok(updated.expect("peer must be set"))
+        Ok(updated)
     }
 
     pub async fn update_discovered(&self, peer: DiscoveredPeer) {
@@ -685,10 +670,13 @@ impl AppRuntime {
     }
 }
 
-fn host_for_url(host: &str) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
+fn device_card_from_config(config: crate::config::AppConfig) -> DeviceCard {
+    DeviceCard {
+        device_id: config.device_id,
+        device_name: config.device_name,
+        listen_port: config.listen_port,
+        supports_images: config.allow_images,
+        protocol_version: PROTOCOL_VERSION,
+        advertised_address: local_ip_address::local_ip().ok().map(|ip| ip.to_string()),
     }
 }

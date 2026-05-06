@@ -72,3 +72,11 @@ pub fn parse_host_port(input: &str) -> Result<(String, u16)> {
 
     Err(anyhow!("expected HOST:PORT or IP:PORT"))
 }
+
+pub fn host_for_url(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}

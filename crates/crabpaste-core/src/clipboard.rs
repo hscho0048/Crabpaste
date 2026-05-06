@@ -170,11 +170,7 @@ fn clip_item_to_image_data(
     let (width, height) = rgba.dimensions();
     if width != expected_width || height != expected_height {
         return Err(anyhow!(
-            "decoded image size mismatch: expected {}x{}, got {}x{}",
-            expected_width,
-            expected_height,
-            width,
-            height
+            "decoded image size mismatch: expected {expected_width}x{expected_height}, got {width}x{height}"
         ));
     }
 

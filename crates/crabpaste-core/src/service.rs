@@ -1,12 +1,13 @@
 use crate::agent::AppRuntime;
-use crate::clipboard::start_worker;
-use crate::config::{load_or_create_state, save_state};
+use crate::clipboard::{start_worker, ClipboardObserved};
+use crate::config::{load_or_create_state, save_state, PersistedState};
 use crate::discovery::{self, DiscoveryHandle};
 use crate::http_api;
+use crate::util::now_epoch_s;
 use anyhow::{Context, Result};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug, Clone, Default)]
 pub struct LaunchOptions {
@@ -81,7 +82,40 @@ impl Drop for RunningAgent {
 
 pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgent> {
     let (paths, mut persisted) = load_or_create_state()?;
+    apply_launch_options(&mut persisted, options);
+    save_state(&paths, &persisted)?;
 
+    let (observed_tx, observed_rx) = mpsc::unbounded_channel();
+    let clipboard = start_worker(
+        Duration::from_millis(persisted.config.poll_interval_ms),
+        persisted.config.allow_images,
+        observed_tx,
+    )
+    .context("failed to start clipboard polling worker")?;
+
+    let runtime = AppRuntime::new(paths, persisted.clone(), clipboard);
+    let clipboard_bridge_task = spawn_clipboard_bridge(runtime.clone(), observed_rx);
+    let discovery = discovery::start(runtime.clone()).await?;
+    let connector_task = spawn_connector_loop(runtime.clone());
+    let (listen_port, shutdown_tx, server_task) = spawn_http_server(
+        runtime.clone(),
+        &persisted.config.listen_addr,
+        persisted.config.listen_port,
+    )
+    .await?;
+
+    Ok(RunningAgent {
+        runtime,
+        listen_port,
+        _discovery: discovery,
+        shutdown_tx: Some(shutdown_tx),
+        server_task: Some(server_task),
+        clipboard_bridge_task: Some(clipboard_bridge_task),
+        connector_task: Some(connector_task),
+    })
+}
+
+fn apply_launch_options(persisted: &mut PersistedState, options: LaunchOptions) {
     if let Some(bind) = options.bind {
         persisted.config.listen_addr = bind;
     }
@@ -100,41 +134,31 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
     if options.disable_images {
         persisted.config.allow_images = false;
     }
-    persisted.updated_at_epoch_s = crate::util::now_epoch_s();
-    save_state(&paths, &persisted)?;
+    persisted.updated_at_epoch_s = now_epoch_s();
+}
 
-    let (observed_tx, mut observed_rx) = tokio::sync::mpsc::unbounded_channel();
-    let clipboard = start_worker(
-        Duration::from_millis(persisted.config.poll_interval_ms),
-        persisted.config.allow_images,
-        observed_tx,
-    )
-    .context("failed to start clipboard polling worker")?;
-
-    let runtime = AppRuntime::new(paths, persisted.clone(), clipboard);
-
-    let clipboard_runtime = runtime.clone();
-    let clipboard_bridge_task = tokio::spawn(async move {
+fn spawn_clipboard_bridge(
+    runtime: AppRuntime,
+    mut observed_rx: mpsc::UnboundedReceiver<ClipboardObserved>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         while let Some(event) = observed_rx.recv().await {
-            clipboard_runtime
-                .handle_local_clipboard_observed(event)
-                .await;
+            runtime.handle_local_clipboard_observed(event).await;
         }
-    });
+    })
+}
 
-    let discovery = discovery::start(runtime.clone()).await?;
-
-    let connector_runtime = runtime.clone();
-    let connector_task = tokio::spawn(async move {
+fn spawn_connector_loop(runtime: AppRuntime) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         loop {
             interval.tick().await;
-            let plans = connector_runtime.desired_outbound_plans().await;
-            for plan in plans {
-                if !connector_runtime.mark_connecting(&plan.peer_id).await {
+            for plan in runtime.desired_outbound_plans().await {
+                if !runtime.mark_connecting(&plan.peer_id).await {
                     continue;
                 }
-                let runtime_for_peer = connector_runtime.clone();
+
+                let runtime_for_peer = runtime.clone();
                 tokio::spawn(async move {
                     let peer_id = plan.peer_id.clone();
                     if let Err(err) =
@@ -146,12 +170,15 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
                 });
             }
         }
-    });
+    })
+}
 
-    let bind_addr = format!(
-        "{}:{}",
-        persisted.config.listen_addr, persisted.config.listen_port
-    );
+async fn spawn_http_server(
+    runtime: AppRuntime,
+    listen_addr: &str,
+    listen_port: u16,
+) -> Result<(u16, oneshot::Sender<()>, tokio::task::JoinHandle<()>)> {
+    let bind_addr = format!("{listen_addr}:{listen_port}");
     let listener = TcpListener::bind(&bind_addr)
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
@@ -161,7 +188,7 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
         .port();
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let router = http_api::router(runtime.clone());
+    let router = http_api::router(runtime);
     let server_task = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, router)
             .with_graceful_shutdown(async {
@@ -173,13 +200,5 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
         }
     });
 
-    Ok(RunningAgent {
-        runtime,
-        listen_port,
-        _discovery: discovery,
-        shutdown_tx: Some(shutdown_tx),
-        server_task: Some(server_task),
-        clipboard_bridge_task: Some(clipboard_bridge_task),
-        connector_task: Some(connector_task),
-    })
+    Ok((listen_port, shutdown_tx, server_task))
 }
