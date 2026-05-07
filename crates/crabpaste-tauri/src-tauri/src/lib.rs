@@ -1,4 +1,5 @@
 mod commands;
+mod elevation;
 
 use crabpaste_core::{AppRuntime, RunningAgent};
 use std::sync::Arc;
@@ -12,6 +13,8 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    elevation::ensure_admin_or_exit();
+
     let tokio_rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()

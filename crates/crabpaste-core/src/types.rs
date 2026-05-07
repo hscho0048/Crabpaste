@@ -7,7 +7,24 @@ pub struct ShareSettings {
     pub share_clipboard: bool,
     pub share_keyboard: bool,
     pub share_mouse: bool,
+    #[serde(default)]
+    pub input_mode: InputShareMode,
     pub pause_all: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputShareMode {
+    Off,
+    Full,
+    KeyboardOnly,
+    MouseOnly,
+}
+
+impl Default for InputShareMode {
+    fn default() -> Self {
+        Self::Full
+    }
 }
 
 impl Default for ShareSettings {
@@ -16,6 +33,7 @@ impl Default for ShareSettings {
             share_clipboard: true,
             share_keyboard: false,
             share_mouse: false,
+            input_mode: InputShareMode::Full,
             pause_all: false,
         }
     }
@@ -30,6 +48,7 @@ pub struct PreferenceUpdate {
     pub share_clipboard: Option<bool>,
     pub share_keyboard: Option<bool>,
     pub share_mouse: Option<bool>,
+    pub input_mode: Option<InputShareMode>,
     pub pause_all: Option<bool>,
 }
 
@@ -40,6 +59,7 @@ pub struct PeerPreferenceUpdate {
     pub share_clipboard: Option<bool>,
     pub share_keyboard: Option<bool>,
     pub share_mouse: Option<bool>,
+    pub input_mode: Option<InputShareMode>,
     pub pause_all: Option<bool>,
 }
 
@@ -53,7 +73,7 @@ pub enum ScreenPosition {
     Bottom,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScreenLayout {
     pub device_id: String,
     pub device_name: String,
@@ -107,6 +127,10 @@ pub struct DeviceCard {
     pub share_settings: ShareSettings,
     #[serde(default)]
     pub share_settings_updated_at_epoch_s: u64,
+    #[serde(default)]
+    pub screen_layouts: Vec<ScreenLayout>,
+    #[serde(default)]
+    pub screen_layouts_updated_at_epoch_s: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,7 +394,7 @@ pub struct LocalAgentInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputEvent, PreferenceUpdate};
+    use super::{InputEvent, InputShareMode, PreferenceUpdate, ShareSettings};
     use serde_json::json;
 
     #[test]
@@ -382,6 +406,7 @@ mod tests {
             "shareClipboard": false,
             "shareKeyboard": true,
             "shareMouse": true,
+            "inputMode": "keyboard_only",
             "pauseAll": true
         }))
         .expect("preference update should deserialize");
@@ -392,7 +417,21 @@ mod tests {
         assert_eq!(update.share_clipboard, Some(false));
         assert_eq!(update.share_keyboard, Some(true));
         assert_eq!(update.share_mouse, Some(true));
+        assert_eq!(update.input_mode, Some(InputShareMode::KeyboardOnly));
         assert_eq!(update.pause_all, Some(true));
+    }
+
+    #[test]
+    fn share_settings_defaults_missing_input_mode_to_full() {
+        let settings: ShareSettings = serde_json::from_value(json!({
+            "share_clipboard": true,
+            "share_keyboard": true,
+            "share_mouse": true,
+            "pause_all": false
+        }))
+        .expect("share settings should keep old config compatibility");
+
+        assert_eq!(settings.input_mode, InputShareMode::Full);
     }
 
     #[test]

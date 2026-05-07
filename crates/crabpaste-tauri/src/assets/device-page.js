@@ -2,8 +2,10 @@
   const {
     $,
     channelPill,
+    effectiveInputMode,
     escapeHtml,
     initShell,
+    inputModeLabel,
     invoke,
     loadShellStatus,
     shareSettings,
@@ -84,6 +86,7 @@
 
   function renderPeerCard(peer, globalSharing) {
     const deviceId = String(peer.device_id ?? "");
+    const mode = effectiveInputMode(globalSharing);
     return `
       <article class="device-card">
         <div class="device-row">
@@ -102,8 +105,7 @@
         </div>
         <div class="channel-list">
           ${channelPill("Clipboard", globalSharing.shareClipboard)}
-          ${channelPill("Keyboard", globalSharing.shareKeyboard)}
-          ${channelPill("Mouse", globalSharing.shareMouse)}
+          <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
         </div>
         <p class="status-line">Sharing controls are managed from the Sharing screen.</p>
       </article>`;

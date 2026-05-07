@@ -3,10 +3,13 @@
     $,
     channelPill,
     controlLabel,
+    effectiveInputMode,
     escapeHtml,
     initShell,
+    inputModeLabel,
     invoke,
     loadShellStatus,
+    normalizeInputMode,
     renderToggle,
     setToggle,
     shareSettings
@@ -17,7 +20,8 @@
     pauseAll: false,
     shareClipboard: true,
     shareKeyboard: false,
-    shareMouse: false
+    shareMouse: false,
+    inputMode: "full"
   };
   let dirty = false;
 
@@ -47,8 +51,7 @@
     $("sharing-toggles").innerHTML = [
       row("pauseAll", "Pause all", sharing.pauseAll),
       row("shareClipboard", "Clipboard", sharing.shareClipboard),
-      row("shareKeyboard", "Keyboard", sharing.shareKeyboard),
-      row("shareMouse", "Mouse", sharing.shareMouse),
+      modeRow(),
       row("allowImages", "Clipboard images", allowImages)
     ].join("");
   }
@@ -68,18 +71,44 @@
     const copy = {
       pauseAll: "Immediately stops sharing and releases remote control.",
       shareClipboard: "Text and image clipboard events.",
-      shareKeyboard: "Key down and key up events.",
-      shareMouse: "Mouse movement, buttons, and wheel.",
       allowImages: "PNG clipboard images."
     };
     return copy[key];
   }
 
+  function modeRow() {
+    return `
+      <div class="toggle-row mode-row">
+        <div>
+          <p class="toggle-title">Input mode</p>
+          <p class="toggle-copy">${escapeHtml(inputModeLabel(effectiveInputMode(sharing)))}</p>
+        </div>
+        <div class="mode-select" role="group" aria-label="Input mode">
+          ${modeButton("off")}
+          ${modeButton("full")}
+          ${modeButton("keyboard_only")}
+          ${modeButton("mouse_only")}
+        </div>
+      </div>`;
+  }
+
+  function modeButton(mode) {
+    const active = effectiveInputMode(sharing) === mode;
+    return `
+      <button
+        type="button"
+        class="mode-option ${active ? "active" : ""}"
+        data-input-mode="${mode}"
+        aria-pressed="${active ? "true" : "false"}">
+        ${escapeHtml(inputModeLabel(mode))}
+      </button>`;
+  }
+
   function renderSummary() {
+    const mode = effectiveInputMode(sharing);
     $("channel-summary").innerHTML = [
       channelPill("Clipboard", sharing.shareClipboard),
-      channelPill("Keyboard", sharing.shareKeyboard),
-      channelPill("Mouse", sharing.shareMouse),
+      `<span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>`,
       channelPill("Images", allowImages),
       channelPill("Paused", sharing.pauseAll)
     ].join("");
@@ -98,10 +127,23 @@
     saveToggleSetting(key);
   }
 
+  function setInputMode(mode) {
+    sharing.inputMode = normalizeInputMode(mode);
+    sharing.shareKeyboard = sharing.inputMode === "full" || sharing.inputMode === "keyboard_only";
+    sharing.shareMouse = sharing.inputMode === "full" || sharing.inputMode === "mouse_only";
+    renderToggles();
+    renderSummary();
+    saveToggleSetting("inputMode");
+  }
+
   async function saveToggleSetting(key) {
     const update = {};
     if (key === "allowImages") {
       update.allowImages = allowImages;
+    } else if (key === "inputMode") {
+      update.inputMode = sharing.inputMode;
+      update.shareKeyboard = sharing.shareKeyboard;
+      update.shareMouse = sharing.shareMouse;
     } else {
       update[key] = sharing[key];
     }
@@ -160,6 +202,12 @@
   }
 
   document.addEventListener("click", (event) => {
+    const mode = event.target.closest("[data-input-mode]");
+    if (mode) {
+      setInputMode(mode.dataset.inputMode);
+      return;
+    }
+
     const toggle = event.target.closest(".toggle[id^='setting-']");
     if (toggle) toggleSetting(toggle);
   });

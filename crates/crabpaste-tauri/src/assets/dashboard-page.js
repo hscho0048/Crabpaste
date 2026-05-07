@@ -3,8 +3,10 @@
     $,
     channelPill,
     controlLabel,
+    effectiveInputMode,
     escapeHtml,
     initShell,
+    inputModeLabel,
     invoke,
     loadShellStatus,
     shareSettings,
@@ -29,7 +31,8 @@
 
   function renderInfo(info, peers, discovered) {
     const sharing = shareSettings(info.share_settings);
-    const enabledCount = [sharing.shareClipboard, sharing.shareKeyboard, sharing.shareMouse].filter(Boolean).length;
+    const mode = effectiveInputMode(sharing);
+    const enabledCount = [sharing.shareClipboard, mode !== "off"].filter(Boolean).length;
     const control = controlLabel(info.control_status);
 
     $("dashboard-device").textContent = `${info.device.device_name} - ${info.bind_addr}`;
@@ -38,8 +41,8 @@
     $("tile-paired").textContent = peers.length;
     $("tile-paired-note").textContent = peers.length === 1 ? "Trusted device" : "Trusted devices";
     $("tile-nearby").textContent = discovered.length;
-    $("tile-sharing").textContent = sharing.pauseAll ? "Paused" : `${enabledCount}/3`;
-    $("tile-sharing-note").textContent = sharing.pauseAll ? "All channels stopped" : "Clipboard, keyboard, mouse";
+    $("tile-sharing").textContent = sharing.pauseAll ? "Paused" : `${enabledCount}/2`;
+    $("tile-sharing-note").textContent = sharing.pauseAll ? "All channels stopped" : inputModeLabel(mode);
     $("recovery-status").textContent = control === "Local"
       ? "Local control is available from this device."
       : "Remote control is active.";
@@ -49,10 +52,10 @@
   }
 
   function renderSharingSummary(sharing) {
+    const mode = effectiveInputMode(sharing);
     $("sharing-summary").innerHTML = [
       channelPill("Clipboard", sharing.shareClipboard),
-      channelPill("Keyboard", sharing.shareKeyboard),
-      channelPill("Mouse", sharing.shareMouse),
+      `<span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>`,
       channelPill("Paused", sharing.pauseAll)
     ].join("");
   }
@@ -69,6 +72,7 @@
       const deviceId = String(peer.device_id ?? "");
       const layout = layouts.find((item) => item.device_id === deviceId);
       const paused = globalSharing.pauseAll;
+      const mode = effectiveInputMode(globalSharing);
       return `
         <article class="device-card">
           <div class="device-row">
@@ -86,8 +90,7 @@
           </div>
           <div class="channel-list">
             ${channelPill("Clipboard", globalSharing.shareClipboard)}
-            ${channelPill("Keyboard", globalSharing.shareKeyboard)}
-            ${channelPill("Mouse", globalSharing.shareMouse)}
+            <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
           </div>
         </article>`;
     }).join("");

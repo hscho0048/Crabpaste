@@ -21,6 +21,8 @@ pub struct AppConfig {
     pub share_settings_updated_at_epoch_s: u64,
     #[serde(default)]
     pub screen_layouts: Vec<ScreenLayout>,
+    #[serde(default)]
+    pub screen_layouts_updated_at_epoch_s: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +64,10 @@ pub fn load_or_create_state() -> Result<(AppPaths, PersistedState)> {
             state.config.share_settings_updated_at_epoch_s =
                 state.updated_at_epoch_s.max(state.created_at_epoch_s);
         }
+        if state.config.screen_layouts_updated_at_epoch_s == 0 {
+            state.config.screen_layouts_updated_at_epoch_s =
+                state.updated_at_epoch_s.max(state.created_at_epoch_s);
+        }
         state.updated_at_epoch_s = now_epoch_s();
         return Ok((paths, state));
     }
@@ -100,6 +106,7 @@ pub fn default_state() -> PersistedState {
             share_settings: ShareSettings::default(),
             share_settings_updated_at_epoch_s: now,
             screen_layouts: Vec::new(),
+            screen_layouts_updated_at_epoch_s: now,
         },
         trusted_peers: Vec::new(),
         created_at_epoch_s: now,

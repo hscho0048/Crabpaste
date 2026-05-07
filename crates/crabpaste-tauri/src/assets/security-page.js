@@ -2,8 +2,10 @@
   const {
     $,
     channelPill,
+    effectiveInputMode,
     escapeHtml,
     initShell,
+    inputModeLabel,
     invoke,
     loadShellStatus,
     shareSettings,
@@ -25,6 +27,7 @@
       container.innerHTML = peers.map((peer) => {
         const deviceId = String(peer.device_id ?? "");
         const sharing = shareSettings(peer.share_settings);
+        const mode = effectiveInputMode(sharing);
         return `
           <article class="device-card">
             <div class="device-row">
@@ -39,8 +42,7 @@
             </div>
             <div class="channel-list">
               ${channelPill("Clipboard", sharing.shareClipboard)}
-              ${channelPill("Keyboard", sharing.shareKeyboard)}
-              ${channelPill("Mouse", sharing.shareMouse)}
+              <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
             </div>
             <div class="button-row" style="margin-top: 14px;">
               <button data-remove-peer="${escapeHtml(deviceId)}" class="button danger">Revoke</button>

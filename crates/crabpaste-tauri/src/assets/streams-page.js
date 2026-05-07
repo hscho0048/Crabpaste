@@ -1,9 +1,10 @@
 (() => {
   const {
     $,
-    channelPill,
+    effectiveInputMode,
     escapeHtml,
     initShell,
+    inputModeLabel,
     invoke,
     loadShellStatus,
     shareSettings,
@@ -66,14 +67,14 @@
       }
 
       const sharing = shareSettings(localInfo.share_settings);
+      const mode = effectiveInputMode(sharing);
       zone.className = "drop-zone";
       zone.innerHTML = `
         <div class="layout-card" draggable="true" data-layout-device="${escapeHtml(peer.device_id)}">
           <p class="layout-card-title">${escapeHtml(peer.device_name)}</p>
           <p class="layout-card-meta">Client - ${escapeHtml(position)}</p>
           <div class="channel-list">
-            ${channelPill("Keyboard", sharing.shareKeyboard)}
-            ${channelPill("Mouse", sharing.shareMouse)}
+            <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
           </div>
         </div>`;
     }
@@ -89,6 +90,7 @@
     container.innerHTML = peers.map((peer) => {
       const assignedPosition = Object.entries(assignments).find(([, id]) => id === peer.device_id)?.[0];
       const sharing = shareSettings(localInfo.share_settings);
+      const mode = effectiveInputMode(sharing);
       return `
         <article class="device-card" draggable="true" data-layout-device="${escapeHtml(peer.device_id)}">
           <div class="device-row">
@@ -102,8 +104,7 @@
             ${statusPill(assignedPosition ?? "Ready", assignedPosition ? "good" : "info")}
           </div>
           <div class="channel-list">
-            ${channelPill("Keyboard", sharing.shareKeyboard)}
-            ${channelPill("Mouse", sharing.shareMouse)}
+            <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
           </div>
         </article>`;
     }).join("");

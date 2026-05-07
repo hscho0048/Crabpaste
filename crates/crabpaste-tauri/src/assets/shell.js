@@ -27,12 +27,47 @@
 
   function shareSettings(raw) {
     const settings = raw ?? {};
+    const inputMode = settings.input_mode ?? settings.inputMode ?? "full";
     return {
       shareClipboard: settings.share_clipboard ?? settings.shareClipboard ?? true,
       shareKeyboard: settings.share_keyboard ?? settings.shareKeyboard ?? false,
       shareMouse: settings.share_mouse ?? settings.shareMouse ?? false,
+      inputMode: normalizeInputMode(inputMode),
       pauseAll: settings.pause_all ?? settings.pauseAll ?? false
     };
+  }
+
+  function normalizeInputMode(mode) {
+    return ["off", "full", "keyboard_only", "mouse_only"].includes(mode) ? mode : "full";
+  }
+
+  function inputModeLabel(mode) {
+    const labels = {
+      off: "Input off",
+      full: "Full control",
+      keyboard_only: "Keyboard only",
+      mouse_only: "Mouse only"
+    };
+    return labels[normalizeInputMode(mode)] ?? labels.full;
+  }
+
+  function keyboardEnabled(settings) {
+    const mode = normalizeInputMode(settings?.inputMode);
+    return Boolean(settings?.shareKeyboard) && (mode === "full" || mode === "keyboard_only");
+  }
+
+  function mouseEnabled(settings) {
+    const mode = normalizeInputMode(settings?.inputMode);
+    return Boolean(settings?.shareMouse) && (mode === "full" || mode === "mouse_only");
+  }
+
+  function effectiveInputMode(settings) {
+    const keyboard = keyboardEnabled(settings);
+    const mouse = mouseEnabled(settings);
+    if (keyboard && mouse) return "full";
+    if (keyboard) return "keyboard_only";
+    if (mouse) return "mouse_only";
+    return "off";
   }
 
   function controlLabel(controlStatus) {
@@ -154,9 +189,12 @@
     channelPill,
     controlLabel,
     escapeHtml,
+    effectiveInputMode,
     initShell,
+    inputModeLabel,
     invoke,
     loadShellStatus,
+    normalizeInputMode,
     renderToggle,
     setToggle,
     shareSettings,

@@ -1,8 +1,9 @@
 use super::{CapturedInput, InputModifiers, MousePosition, ScreenSize};
 use crate::types::{InputEvent, MouseButton};
 use anyhow::{anyhow, Result};
+use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -27,12 +28,17 @@ use windows_sys::Win32::UI::Input::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, GetSystemMetrics, PostThreadMessageW, RegisterClassW, SetCursorPos,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG,
-    MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_INPUT, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    GetMessageTime, GetMessageW, GetSystemMetrics, PostThreadMessageW, RegisterClassW,
+    SetCursorPos, SetLayeredWindowAttributes, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA,
+    MA_NOACTIVATEANDEAT, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_GESTURE, WM_GESTURENOTIFY,
+    WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POINTERHWHEEL,
+    WM_POINTERWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const LLKHF_EXTENDED: u32 = 0x01;
@@ -56,8 +62,16 @@ const RI_KEY_BREAK: u16 = 0x0001;
 const RI_KEY_E0: u16 = 0x0002;
 const XBUTTON1_DATA: u32 = 0x0001;
 const XBUTTON2_DATA: u32 = 0x0002;
+const WHEEL_DEDUP_WINDOW_MS: u32 = 80;
 
 static CAPTURE: OnceLock<CaptureState> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy)]
+struct WheelMarker {
+    time_ms: u32,
+    delta_x: i32,
+    delta_y: i32,
+}
 
 struct CaptureState {
     tx: Mutex<Option<UnboundedSender<CapturedInput>>>,
@@ -69,6 +83,9 @@ struct CaptureState {
     win_down: AtomicBool,
     raw_mouse_available: AtomicBool,
     raw_keyboard_available: AtomicBool,
+    input_shield_hwnd: AtomicPtr<c_void>,
+    input_shield_visible: AtomicBool,
+    last_hook_wheel: Mutex<Option<WheelMarker>>,
     last_mouse_position: Mutex<Option<MousePosition>>,
 }
 
@@ -84,6 +101,9 @@ impl CaptureState {
             win_down: AtomicBool::new(false),
             raw_mouse_available: AtomicBool::new(false),
             raw_keyboard_available: AtomicBool::new(false),
+            input_shield_hwnd: AtomicPtr::new(std::ptr::null_mut()),
+            input_shield_visible: AtomicBool::new(false),
+            last_hook_wheel: Mutex::new(None),
             last_mouse_position: Mutex::new(None),
         }
     }
@@ -149,6 +169,71 @@ impl CaptureState {
             }
         }
     }
+
+    fn set_input_shield_window(&self, hwnd: Option<HWND>) {
+        self.input_shield_hwnd
+            .store(hwnd.unwrap_or(std::ptr::null_mut()), Ordering::Relaxed);
+    }
+
+    fn update_input_shield(&self, visible: bool) {
+        let hwnd = self.input_shield_hwnd.load(Ordering::Relaxed);
+        if hwnd.is_null() {
+            return;
+        }
+
+        if visible {
+            if let Some((x, y, width, height)) = virtual_screen_rect() {
+                unsafe {
+                    let _ = SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x,
+                        y,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+        } else if self.input_shield_visible.swap(false, Ordering::Relaxed) {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        } else {
+            return;
+        }
+
+        self.input_shield_visible.store(visible, Ordering::Relaxed);
+    }
+
+    fn record_hook_wheel(&self, delta_x: i32, delta_y: i32, time_ms: u32) {
+        if let Ok(mut guard) = self.last_hook_wheel.lock() {
+            *guard = Some(WheelMarker {
+                time_ms,
+                delta_x,
+                delta_y,
+            });
+        }
+    }
+
+    fn should_skip_duplicate_wheel(&self, delta_x: i32, delta_y: i32) -> bool {
+        let now = unsafe { GetMessageTime() } as u32;
+        let Ok(mut guard) = self.last_hook_wheel.lock() else {
+            return false;
+        };
+
+        let duplicate = guard.is_some_and(|marker| {
+            marker.delta_x == delta_x
+                && marker.delta_y == delta_y
+                && now.wrapping_sub(marker.time_ms) <= WHEEL_DEDUP_WINDOW_MS
+        });
+        if duplicate {
+            *guard = None;
+        }
+        duplicate
+    }
 }
 
 pub struct InputCaptureHandle {
@@ -200,6 +285,18 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                     None
                 }
             };
+            let input_shield_window = match create_input_shield_window() {
+                Ok(hwnd) => {
+                    let state = CAPTURE.get_or_init(CaptureState::new);
+                    state.set_input_shield_window(Some(hwnd));
+                    state.update_input_shield(state.should_block_mouse());
+                    Some(hwnd)
+                }
+                Err(err) => {
+                    tracing::warn!("touchpad input shield is unavailable: {err:#}");
+                    None
+                }
+            };
             let keyboard_hook = unsafe {
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), std::ptr::null_mut(), 0)
             };
@@ -222,6 +319,14 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                     unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
+                }
+                if let Some(hwnd) = input_shield_window {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    CAPTURE
+                        .get_or_init(CaptureState::new)
+                        .set_input_shield_window(None);
                 }
                 let _ = thread_id_tx.send(Err(anyhow!("failed to install Windows input hooks")));
                 return;
@@ -250,6 +355,12 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                 if let Some(hwnd) = raw_input_window {
                     let _ = DestroyWindow(hwnd);
                 }
+                if let Some(hwnd) = input_shield_window {
+                    let _ = DestroyWindow(hwnd);
+                }
+                CAPTURE
+                    .get_or_init(CaptureState::new)
+                    .set_input_shield_window(None);
             }
         })
         .map_err(|err| anyhow!("failed to spawn input capture thread: {err}"))?;
@@ -331,6 +442,49 @@ fn create_raw_input_window() -> Result<HWND> {
     Ok(hwnd)
 }
 
+fn create_input_shield_window() -> Result<HWND> {
+    let class_name = wide_null("CrabpasteInputShieldWindow");
+    let window_name = wide_null("");
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let window_class = WNDCLASSW {
+        lpfnWndProc: Some(input_shield_wnd_proc),
+        hInstance: instance,
+        lpszClassName: class_name.as_ptr(),
+        ..Default::default()
+    };
+
+    unsafe {
+        let _ = RegisterClassW(&window_class);
+    }
+
+    let (x, y, width, height) = virtual_screen_rect().unwrap_or((0, 0, 1, 1));
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class_name.as_ptr(),
+            window_name.as_ptr(),
+            WS_POPUP,
+            x,
+            y,
+            width,
+            height,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(anyhow!("failed to create touchpad input shield window"));
+    }
+
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    Ok(hwnd)
+}
+
 unsafe extern "system" fn raw_input_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -341,6 +495,36 @@ unsafe extern "system" fn raw_input_wnd_proc(
         handle_raw_input(lparam);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn input_shield_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state = CAPTURE.get_or_init(CaptureState::new);
+    if !state.should_block_mouse() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    match msg {
+        WM_MOUSEWHEEL | WM_POINTERWHEEL => {
+            let delta_y = wheel_delta_from_wparam(wparam);
+            send_shield_wheel(state, 0, delta_y);
+            0
+        }
+        WM_MOUSEHWHEEL | WM_POINTERHWHEEL => {
+            let delta_x = wheel_delta_from_wparam(wparam);
+            send_shield_wheel(state, delta_x, 0);
+            0
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_GESTURE
+        | WM_GESTURENOTIFY => 0,
+        WM_MOUSEACTIVATE => MA_NOACTIVATEANDEAT as LRESULT,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 fn handle_raw_input(lparam: LPARAM) {
@@ -428,6 +612,36 @@ fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn virtual_screen_rect() -> Option<(i32, i32, i32, i32)> {
+    let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    if width > 0 && height > 0 {
+        Some((x, y, width, height))
+    } else {
+        primary_screen_size().map(|size| (0, 0, size.width, size.height))
+    }
+}
+
+fn wheel_delta_from_wparam(wparam: WPARAM) -> i32 {
+    (((wparam >> 16) & 0xffff) as u16 as i16) as i32
+}
+
+fn send_shield_wheel(state: &CaptureState, delta_x: i32, delta_y: i32) {
+    if delta_x == 0 && delta_y == 0 {
+        return;
+    }
+    if state.should_skip_duplicate_wheel(delta_x, delta_y) {
+        return;
+    }
+
+    state.send(
+        InputEvent::MouseWheel { delta_x, delta_y },
+        current_mouse_position(),
+    );
+}
+
 pub fn set_remote_control_enabled(enabled: bool) {
     set_input_blocking(enabled, enabled);
 }
@@ -436,6 +650,7 @@ pub fn set_input_blocking(keyboard: bool, mouse: bool) {
     let state = CAPTURE.get_or_init(CaptureState::new);
     state.block_keyboard.store(keyboard, Ordering::Relaxed);
     state.block_mouse.store(mouse, Ordering::Relaxed);
+    state.update_input_shield(mouse);
     if mouse && !state.raw_mouse_available() {
         state.recenter_mouse_reference();
     } else {
@@ -613,6 +828,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             ),
             WM_MOUSEWHEEL => {
                 let delta_y = ((info.mouseData >> 16) as i16) as i32;
+                state.record_hook_wheel(0, delta_y, info.time);
                 state.send(
                     InputEvent::MouseWheel {
                         delta_x: 0,
@@ -623,6 +839,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             }
             WM_MOUSEHWHEEL => {
                 let delta_x = ((info.mouseData >> 16) as i16) as i32;
+                state.record_hook_wheel(delta_x, 0, info.time);
                 state.send(
                     InputEvent::MouseWheel {
                         delta_x,
