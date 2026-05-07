@@ -1,5 +1,5 @@
 use super::{CapturedInput, InputModifiers, MousePosition, ScreenSize};
-use crate::types::{InputEvent, MouseButton};
+use crate::types::{InputDebugMousePosition, InputEvent, InputPlatformDebug, MouseButton};
 use anyhow::{anyhow, Result};
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -8,8 +8,11 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -80,6 +83,7 @@ struct CaptureState {
     tx: Mutex<Option<UnboundedSender<CapturedInput>>>,
     block_keyboard: AtomicBool,
     block_mouse: AtomicBool,
+    capture_thread_running: AtomicBool,
     ctrl_down: AtomicBool,
     alt_down: AtomicBool,
     shift_down: AtomicBool,
@@ -98,6 +102,7 @@ impl CaptureState {
             tx: Mutex::new(None),
             block_keyboard: AtomicBool::new(false),
             block_mouse: AtomicBool::new(false),
+            capture_thread_running: AtomicBool::new(false),
             ctrl_down: AtomicBool::new(false),
             alt_down: AtomicBool::new(false),
             shift_down: AtomicBool::new(false),
@@ -281,6 +286,8 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
     let thread = thread::Builder::new()
         .name("crabpaste-input-capture".to_string())
         .spawn(move || {
+            let state = CAPTURE.get_or_init(CaptureState::new);
+            state.capture_thread_running.store(true, Ordering::Relaxed);
             let thread_id = unsafe { GetCurrentThreadId() };
             let raw_input_window = match create_raw_input_window() {
                 Ok(hwnd) => {
@@ -343,6 +350,10 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                         .set_input_shield_window(None);
                 }
                 let _ = thread_id_tx.send(Err(anyhow!("failed to install Windows input hooks")));
+                CAPTURE
+                    .get_or_init(CaptureState::new)
+                    .capture_thread_running
+                    .store(false, Ordering::Relaxed);
                 return;
             }
 
@@ -377,6 +388,7 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                     .set_input_shield_window(None);
             }
             let state = CAPTURE.get_or_init(CaptureState::new);
+            state.capture_thread_running.store(false, Ordering::Relaxed);
             state.block_keyboard.store(false, Ordering::Relaxed);
             state.block_mouse.store(false, Ordering::Relaxed);
             state.set_mouse_reference(None);
@@ -706,6 +718,84 @@ pub fn set_input_blocking(keyboard: bool, mouse: bool) {
     } else {
         state.set_mouse_reference(None);
     }
+}
+
+pub fn is_default_input_desktop_active() -> bool {
+    input_desktop_name()
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Default"))
+}
+
+pub fn debug_snapshot() -> InputPlatformDebug {
+    let state = CAPTURE.get_or_init(CaptureState::new);
+    let input_desktop_name = input_desktop_name();
+    InputPlatformDebug {
+        capture_thread_running: state.capture_thread_running.load(Ordering::Relaxed),
+        block_keyboard: state.block_keyboard.load(Ordering::Relaxed),
+        block_mouse: state.block_mouse.load(Ordering::Relaxed),
+        raw_mouse_available: state.raw_mouse_available.load(Ordering::Relaxed),
+        raw_keyboard_available: state.raw_keyboard_available.load(Ordering::Relaxed),
+        input_shield_visible: state.input_shield_visible.load(Ordering::Relaxed),
+        ctrl_down: state.ctrl_down.load(Ordering::Relaxed),
+        alt_down: state.alt_down.load(Ordering::Relaxed),
+        shift_down: state.shift_down.load(Ordering::Relaxed),
+        win_down: state.win_down.load(Ordering::Relaxed),
+        input_desktop_is_default: input_desktop_name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Default")),
+        input_desktop_name,
+        current_mouse_position: current_mouse_position().map(|position| InputDebugMousePosition {
+            x: position.x,
+            y: position.y,
+        }),
+    }
+}
+
+fn input_desktop_name() -> Option<String> {
+    let desktop = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if desktop.is_null() {
+        return None;
+    }
+
+    let mut needed = 0;
+    unsafe {
+        let _ = GetUserObjectInformationW(
+            desktop as HANDLE,
+            UOI_NAME,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if needed == 0 {
+        unsafe {
+            let _ = CloseDesktop(desktop);
+        }
+        return None;
+    }
+
+    let mut buffer = vec![0u16; needed.div_ceil(2) as usize];
+    let ok = unsafe {
+        GetUserObjectInformationW(
+            desktop as HANDLE,
+            UOI_NAME,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    unsafe {
+        let _ = CloseDesktop(desktop);
+    }
+    if ok == 0 {
+        return None;
+    }
+
+    let len = buffer
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..len]))
 }
 
 pub fn primary_screen_size() -> Option<ScreenSize> {

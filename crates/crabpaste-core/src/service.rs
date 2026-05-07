@@ -124,7 +124,8 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
     let clipboard_bridge_task = spawn_clipboard_bridge(runtime.clone(), observed_rx);
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (input_capture_shutdown_tx, input_capture_shutdown_rx) = oneshot::channel();
-    let input_capture_task = spawn_input_capture_watchdog(input_tx, input_capture_shutdown_rx);
+    let input_capture_task =
+        spawn_input_capture_watchdog(runtime.clone(), input_tx, input_capture_shutdown_rx);
     let input_bridge_task = spawn_input_bridge(runtime.clone(), input_rx);
     let discovery = discovery::start(runtime.clone()).await?;
     let connector_task = spawn_connector_loop(runtime.clone());
@@ -194,18 +195,28 @@ fn spawn_input_bridge(
 }
 
 fn spawn_input_capture_watchdog(
+    runtime: AppRuntime,
     input_tx: mpsc::UnboundedSender<CapturedInput>,
     mut shutdown_rx: oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut default_desktop_active = input::is_default_input_desktop_active();
+        let mut capture_available = true;
         loop {
             let mut capture = match input::start_capture(input_tx.clone()) {
                 Ok(handle) => {
+                    capture_available = true;
                     tracing::debug!("input capture started");
                     Some(handle)
                 }
                 Err(err) => {
                     input::set_remote_control_enabled(false);
+                    if capture_available {
+                        capture_available = false;
+                        runtime
+                            .handle_input_interrupted("input_capture_unavailable")
+                            .await;
+                    }
                     tracing::warn!("input capture is unavailable, retrying: {err:#}");
                     None
                 }
@@ -219,11 +230,25 @@ fn spawn_input_capture_watchdog(
                         return;
                     }
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        let is_default_desktop_active = input::is_default_input_desktop_active();
+                        if is_default_desktop_active != default_desktop_active {
+                            default_desktop_active = is_default_desktop_active;
+                            let reason = if is_default_desktop_active {
+                                "input_desktop_restored"
+                            } else {
+                                "secure_input_desktop"
+                            };
+                            input::set_remote_control_enabled(false);
+                            runtime.handle_input_interrupted(reason).await;
+                        }
+
                         let Some(handle) = capture.as_ref() else {
                             break;
                         };
                         if handle.is_finished() {
                             input::set_remote_control_enabled(false);
+                            capture_available = false;
+                            runtime.handle_input_interrupted("input_capture_stopped").await;
                             tracing::warn!("input capture stopped unexpectedly, restarting");
                             break;
                         }

@@ -158,12 +158,28 @@ impl AppRuntime {
             .collect::<Vec<_>>();
         active_connection_ids.sort();
 
+        let keyboard_focus_peer_id = self.current_keyboard_target().await;
+        let mouse_control_peer_id = self.current_remote_client().await;
+        let mut incoming_controller_ids = self
+            .inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        incoming_controller_ids.sort();
+
         let debug = self.inner.input_debug.lock().await;
         InputDebugSnapshot {
             now_epoch_ms: now_epoch_ms(),
             control_status: self.control_status().await,
+            mouse_control_peer_id,
+            keyboard_focus_peer_id,
+            incoming_controller_ids,
             share_settings: self.share_settings().await,
             active_connection_ids,
+            platform: crate::input::debug_snapshot(),
             counters: debug.counters.clone(),
             recent: debug.recent.iter().cloned().collect(),
         }
@@ -195,6 +211,24 @@ impl AppRuntime {
             scan_code,
             extended,
             note,
+        });
+
+        while debug.recent.len() > INPUT_DEBUG_RECENT_LIMIT {
+            debug.recent.pop_front();
+        }
+    }
+
+    async fn record_input_system_debug(&self, stage: &'static str, note: impl Into<String>) {
+        let mut debug = self.inner.input_debug.lock().await;
+        debug.recent.push_back(InputDebugEntry {
+            timestamp_ms: now_epoch_ms(),
+            stage: stage.to_string(),
+            peer_id: None,
+            event_kind: "system".to_string(),
+            key: None,
+            scan_code: None,
+            extended: None,
+            note: Some(note.into()),
         });
 
         while debug.recent.len() > INPUT_DEBUG_RECENT_LIMIT {
@@ -256,6 +290,20 @@ impl AppRuntime {
             ok: true,
             message: "control returned to local device".to_string(),
         })
+    }
+
+    pub async fn handle_input_interrupted(&self, reason: &str) {
+        tracing::info!(
+            reason,
+            "input control interrupted; returning to local control"
+        );
+        self.record_input_system_debug("input_interrupted", reason)
+            .await;
+        self.set_keyboard_focus(None).await;
+        self.set_control_state(ControlState::Local).await;
+        self.return_incoming_controllers(ScreenPosition::Center, reason)
+            .await;
+        crate::input::set_remote_control_enabled(false);
     }
 
     pub async fn set_control_target(&self, device_id: &str) -> Result<OperationStatus> {
@@ -1180,7 +1228,7 @@ impl AppRuntime {
 
         if is_emergency_return(&captured) {
             tracing::info!("emergency hotkey pressed; returning control to local device");
-            self.set_control_state(ControlState::Local).await;
+            self.handle_input_interrupted("emergency_hotkey").await;
             return;
         }
 
@@ -1248,21 +1296,22 @@ impl AppRuntime {
     }
 
     async fn notify_incoming_controllers_local_mouse_took_over(&self, captured: &CapturedInput) {
+        let boundary = captured
+            .mouse_position
+            .and_then(boundary_for_position)
+            .unwrap_or(ScreenPosition::Center);
+        self.set_keyboard_focus(None).await;
+        self.return_incoming_controllers(boundary, "local_mouse_takeover")
+            .await;
+    }
+
+    async fn return_incoming_controllers(&self, boundary: ScreenPosition, reason: &str) {
         let peer_ids = {
             let mut boundaries = self.inner.incoming_control_boundaries.lock().await;
             let peer_ids = boundaries.keys().cloned().collect::<Vec<_>>();
             boundaries.clear();
             peer_ids
         };
-        if peer_ids.is_empty() {
-            return;
-        }
-
-        self.set_keyboard_focus(None).await;
-        let boundary = captured
-            .mouse_position
-            .and_then(boundary_for_position)
-            .unwrap_or(ScreenPosition::Center);
         for peer_id in peer_ids {
             let envelope = WsEnvelope::ControlReturn {
                 source_device_id: self.local_id().await,
@@ -1270,7 +1319,7 @@ impl AppRuntime {
                 boundary,
             };
             if let Err(err) = self.send_to_peer(&peer_id, envelope).await {
-                tracing::debug!(peer = %peer_id, "failed to notify local mouse takeover: {err:#}");
+                tracing::debug!(peer = %peer_id, reason, "failed to return incoming controller: {err:#}");
             }
         }
     }
@@ -2028,10 +2077,8 @@ fn input_event_debug_fields(
 }
 
 fn is_emergency_return(captured: &CapturedInput) -> bool {
-    matches!(
-        &captured.event,
-        InputEvent::KeyDown { key, .. } if key.eq_ignore_ascii_case("L")
-    ) && captured.modifiers.ctrl
+    matches!(&captured.event, InputEvent::KeyDown { key, .. } if key.eq_ignore_ascii_case("L") || key.eq_ignore_ascii_case("Delete"))
+        && captured.modifiers.ctrl
         && captured.modifiers.alt
 }
 

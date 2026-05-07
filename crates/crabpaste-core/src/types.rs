@@ -233,12 +233,39 @@ pub struct InputDebugEntry {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InputDebugMousePosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InputPlatformDebug {
+    pub capture_thread_running: bool,
+    pub block_keyboard: bool,
+    pub block_mouse: bool,
+    pub raw_mouse_available: bool,
+    pub raw_keyboard_available: bool,
+    pub input_shield_visible: bool,
+    pub ctrl_down: bool,
+    pub alt_down: bool,
+    pub shift_down: bool,
+    pub win_down: bool,
+    pub input_desktop_name: Option<String>,
+    pub input_desktop_is_default: bool,
+    pub current_mouse_position: Option<InputDebugMousePosition>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputDebugSnapshot {
     pub now_epoch_ms: u64,
     pub control_status: ControlStatus,
+    pub mouse_control_peer_id: Option<String>,
+    pub keyboard_focus_peer_id: Option<String>,
+    pub incoming_controller_ids: Vec<String>,
     pub share_settings: ShareSettings,
     pub active_connection_ids: Vec<String>,
+    pub platform: InputPlatformDebug,
     pub counters: InputDebugCounters,
     pub recent: Vec<InputDebugEntry>,
 }

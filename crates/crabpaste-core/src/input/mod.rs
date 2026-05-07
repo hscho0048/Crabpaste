@@ -53,6 +53,7 @@ mod platform;
 #[cfg(not(windows))]
 mod platform {
     use super::{CapturedInput, InputEvent, MousePosition, ScreenSize};
+    use crate::types::InputPlatformDebug;
     use anyhow::Result;
     use tokio::sync::mpsc::UnboundedSender;
 
@@ -65,6 +66,18 @@ mod platform {
     pub fn set_remote_control_enabled(_enabled: bool) {}
 
     pub fn set_input_blocking(_keyboard: bool, _mouse: bool) {}
+
+    pub fn is_default_input_desktop_active() -> bool {
+        true
+    }
+
+    pub fn debug_snapshot() -> InputPlatformDebug {
+        InputPlatformDebug {
+            input_desktop_name: Some("Default".to_string()),
+            input_desktop_is_default: true,
+            ..InputPlatformDebug::default()
+        }
+    }
 
     pub fn inject_event(_event: &InputEvent) -> Result<()> {
         Ok(())
@@ -84,8 +97,9 @@ mod platform {
 }
 
 pub use platform::{
-    current_mouse_position, inject_event, primary_screen_size, set_input_blocking,
-    set_mouse_position, set_remote_control_enabled, start_capture, InputCaptureHandle,
+    current_mouse_position, debug_snapshot, inject_event, is_default_input_desktop_active,
+    primary_screen_size, set_input_blocking, set_mouse_position, set_remote_control_enabled,
+    start_capture, InputCaptureHandle,
 };
 
 #[cfg(test)]
