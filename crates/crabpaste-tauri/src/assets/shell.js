@@ -92,7 +92,7 @@
     return `
       <header class="titlebar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
+          <img class="brand-mark" src="assets/app-icon.png" alt="" aria-hidden="true"/>
           <span>
             <span class="brand-name">Crabpaste</span>
             <span class="brand-subtitle">LAN input sharing</span>

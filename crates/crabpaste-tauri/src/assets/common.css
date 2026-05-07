@@ -72,36 +72,12 @@ button {
 }
 
 .brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background:
-    linear-gradient(135deg, rgba(76, 199, 177, 0.22), rgba(116, 167, 255, 0.14)),
-    var(--bg-soft);
-  border: 1px solid rgba(76, 199, 177, 0.36);
-  position: relative;
-}
-
-.brand-mark::before,
-.brand-mark::after {
-  content: "";
-  position: absolute;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-.brand-mark::before {
-  width: 12px;
-  height: 2px;
-  left: 8px;
-  top: 10px;
-}
-
-.brand-mark::after {
-  width: 2px;
-  height: 10px;
-  left: 13px;
-  top: 8px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 .brand-name {
