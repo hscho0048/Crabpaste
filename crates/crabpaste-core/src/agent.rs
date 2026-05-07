@@ -32,6 +32,7 @@ const MOUSE_BOUNDARY_PX: i32 = 2;
 const MOUSE_MOVE_THROTTLE_MS: u64 = 4;
 const RETURN_CURSOR_INSET_PX: i32 = 8;
 const INPUT_DEBUG_RECENT_LIMIT: usize = 80;
+const INPUT_RECOVERY_COOLDOWN_MS: u64 = 2_500;
 
 #[derive(Debug, Clone)]
 pub struct ClipboardNotification {
@@ -69,6 +70,7 @@ struct InnerState {
     pending_mouse_delta: Mutex<(i32, i32)>,
     held_input_releases: Mutex<HashMap<String, InputEvent>>,
     incoming_control_boundaries: Mutex<HashMap<String, ScreenPosition>>,
+    input_recovery_until_ms: Mutex<u64>,
     input_debug: Mutex<InputDebugState>,
     clipboard_tx: StdSender<ClipboardCommand>,
     clip_notify_tx: broadcast::Sender<ClipboardNotification>,
@@ -115,6 +117,7 @@ impl AppRuntime {
                 pending_mouse_delta: Mutex::new((0, 0)),
                 held_input_releases: Mutex::new(HashMap::new()),
                 incoming_control_boundaries: Mutex::new(HashMap::new()),
+                input_recovery_until_ms: Mutex::new(0),
                 input_debug: Mutex::new(InputDebugState::default()),
                 clipboard_tx: clipboard.apply_tx,
                 clip_notify_tx,
@@ -169,14 +172,19 @@ impl AppRuntime {
             .cloned()
             .collect::<Vec<_>>();
         incoming_controller_ids.sort();
+        let input_recovery_until_ms = *self.inner.input_recovery_until_ms.lock().await;
+        let now_ms = now_epoch_ms();
+        let input_recovery_active = input_recovery_until_ms > now_ms;
 
         let debug = self.inner.input_debug.lock().await;
         InputDebugSnapshot {
-            now_epoch_ms: now_epoch_ms(),
+            now_epoch_ms: now_ms,
             control_status: self.control_status().await,
             mouse_control_peer_id,
             keyboard_focus_peer_id,
             incoming_controller_ids,
+            input_recovery_active,
+            input_recovery_until_ms: input_recovery_active.then_some(input_recovery_until_ms),
             share_settings: self.share_settings().await,
             active_connection_ids,
             platform: crate::input::debug_snapshot(),
@@ -297,13 +305,48 @@ impl AppRuntime {
             reason,
             "input control interrupted; returning to local control"
         );
+        self.start_input_recovery_cooldown(reason).await;
         self.record_input_system_debug("input_interrupted", reason)
             .await;
         self.set_keyboard_focus(None).await;
         self.set_control_state(ControlState::Local).await;
         self.return_incoming_controllers(ScreenPosition::Center, reason)
             .await;
+        self.broadcast_control_cancel(reason).await;
         crate::input::set_remote_control_enabled(false);
+    }
+
+    pub async fn retry_input_recovery(&self, reason: &str) {
+        self.record_input_system_debug("input_recovery_retry", reason)
+            .await;
+        self.set_keyboard_focus(None).await;
+        self.set_control_state(ControlState::Local).await;
+        self.return_incoming_controllers(ScreenPosition::Center, reason)
+            .await;
+        self.broadcast_control_cancel(reason).await;
+        crate::input::set_remote_control_enabled(false);
+    }
+
+    async fn start_input_recovery_cooldown(&self, reason: &str) {
+        let until = now_epoch_ms().saturating_add(INPUT_RECOVERY_COOLDOWN_MS);
+        let mut guard = self.inner.input_recovery_until_ms.lock().await;
+        if *guard < until {
+            *guard = until;
+        }
+        drop(guard);
+        self.record_input_system_debug(
+            "input_recovery_cooldown",
+            format!("{reason}; until_ms={until}"),
+        )
+        .await;
+    }
+
+    async fn input_recovery_remaining_ms(&self) -> u64 {
+        self.inner
+            .input_recovery_until_ms
+            .lock()
+            .await
+            .saturating_sub(now_epoch_ms())
     }
 
     pub async fn set_control_target(&self, device_id: &str) -> Result<OperationStatus> {
@@ -315,6 +358,11 @@ impl AppRuntime {
         device_id: &str,
         boundary: Option<ScreenPosition>,
     ) -> Result<OperationStatus> {
+        let recovery_remaining_ms = self.input_recovery_remaining_ms().await;
+        if recovery_remaining_ms > 0 {
+            bail!("input recovery cooldown active for {recovery_remaining_ms}ms");
+        }
+
         let local_settings = self.share_settings().await;
         if local_settings.pause_all || !any_input_enabled(&local_settings) {
             bail!("local input sharing is disabled");
@@ -1222,6 +1270,42 @@ impl AppRuntime {
         Ok(())
     }
 
+    pub async fn handle_control_cancel(
+        &self,
+        peer_id: &str,
+        source_device_id: String,
+        reason: String,
+    ) -> Result<()> {
+        if source_device_id != peer_id {
+            tracing::debug!(
+                peer = %peer_id,
+                source = %source_device_id,
+                "ignored control cancel for a different source"
+            );
+            return Ok(());
+        }
+
+        self.record_input_system_debug("control_cancel_received", reason)
+            .await;
+        self.inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .remove(peer_id);
+        self.start_input_recovery_cooldown("peer_control_cancel")
+            .await;
+
+        let current = self.inner.control_state.read().await.clone();
+        if matches!(current, ControlState::Remote { ref client_id } if client_id == peer_id) {
+            self.set_control_state(ControlState::Local).await;
+        }
+        if self.current_keyboard_target().await.as_deref() == Some(peer_id) {
+            self.set_keyboard_focus(None).await;
+        }
+        crate::input::set_remote_control_enabled(false);
+        Ok(())
+    }
+
     pub async fn handle_local_input_captured(&self, captured: CapturedInput) {
         self.record_input_debug("local_captured", None, &captured.event, None)
             .await;
@@ -1235,6 +1319,18 @@ impl AppRuntime {
         if captured.event.is_mouse() {
             self.notify_incoming_controllers_local_mouse_took_over(&captured)
                 .await;
+        }
+
+        let recovery_remaining_ms = self.input_recovery_remaining_ms().await;
+        if recovery_remaining_ms > 0 {
+            self.record_input_debug(
+                "local_dropped",
+                None,
+                &captured.event,
+                Some(format!("input_recovery_cooldown:{recovery_remaining_ms}ms")),
+            )
+            .await;
+            return;
         }
 
         let settings = self.share_settings().await;
@@ -1307,10 +1403,13 @@ impl AppRuntime {
 
     async fn return_incoming_controllers(&self, boundary: ScreenPosition, reason: &str) {
         let peer_ids = {
-            let mut boundaries = self.inner.incoming_control_boundaries.lock().await;
-            let peer_ids = boundaries.keys().cloned().collect::<Vec<_>>();
-            boundaries.clear();
-            peer_ids
+            self.inner
+                .incoming_control_boundaries
+                .lock()
+                .await
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
         };
         for peer_id in peer_ids {
             let envelope = WsEnvelope::ControlReturn {
@@ -1320,8 +1419,22 @@ impl AppRuntime {
             };
             if let Err(err) = self.send_to_peer(&peer_id, envelope).await {
                 tracing::debug!(peer = %peer_id, reason, "failed to return incoming controller: {err:#}");
+            } else {
+                self.inner
+                    .incoming_control_boundaries
+                    .lock()
+                    .await
+                    .remove(&peer_id);
             }
         }
+    }
+
+    async fn broadcast_control_cancel(&self, reason: &str) {
+        let envelope = WsEnvelope::ControlCancel {
+            source_device_id: self.local_id().await,
+            reason: reason.to_string(),
+        };
+        self.broadcast(envelope, None).await;
     }
 
     async fn send_captured_input_to_peer(&self, client_id: &str, captured: CapturedInput) {

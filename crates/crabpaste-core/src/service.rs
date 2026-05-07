@@ -240,6 +240,12 @@ fn spawn_input_capture_watchdog(
                             };
                             input::set_remote_control_enabled(false);
                             runtime.handle_input_interrupted(reason).await;
+                            if is_default_desktop_active {
+                                spawn_input_recovery_retries(
+                                    runtime.clone(),
+                                    "input_desktop_restored_retry",
+                                );
+                            }
                         }
 
                         let Some(handle) = capture.as_ref() else {
@@ -266,6 +272,15 @@ fn spawn_input_capture_watchdog(
             }
         }
     })
+}
+
+fn spawn_input_recovery_retries(runtime: AppRuntime, reason: &'static str) {
+    tokio::spawn(async move {
+        for delay_ms in [300_u64, 1_000, 2_000] {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            runtime.retry_input_recovery(reason).await;
+        }
+    });
 }
 
 fn spawn_connector_loop(runtime: AppRuntime) -> tokio::task::JoinHandle<()> {

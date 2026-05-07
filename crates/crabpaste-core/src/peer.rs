@@ -171,6 +171,14 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
                 .handle_control_return(peer_id, source_device_id, target_device_id, boundary)
                 .await?;
         }
+        WsEnvelope::ControlCancel {
+            source_device_id,
+            reason,
+        } => {
+            runtime
+                .handle_control_cancel(peer_id, source_device_id, reason)
+                .await?;
+        }
         WsEnvelope::Ping { ts } => {
             let _ = runtime.send_to_peer(peer_id, WsEnvelope::Pong { ts }).await;
         }

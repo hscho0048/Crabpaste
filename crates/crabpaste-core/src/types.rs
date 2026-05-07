@@ -263,6 +263,8 @@ pub struct InputDebugSnapshot {
     pub mouse_control_peer_id: Option<String>,
     pub keyboard_focus_peer_id: Option<String>,
     pub incoming_controller_ids: Vec<String>,
+    pub input_recovery_active: bool,
+    pub input_recovery_until_ms: Option<u64>,
     pub share_settings: ShareSettings,
     pub active_connection_ids: Vec<String>,
     pub platform: InputPlatformDebug,
@@ -399,6 +401,10 @@ pub enum WsEnvelope {
         source_device_id: String,
         target_device_id: String,
         boundary: ScreenPosition,
+    },
+    ControlCancel {
+        source_device_id: String,
+        reason: String,
     },
     Ping {
         ts: u64,
