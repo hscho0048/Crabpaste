@@ -248,6 +248,14 @@ pub struct InputCaptureHandle {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+impl InputCaptureHandle {
+    pub fn is_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
+    }
+}
+
 impl Drop for InputCaptureHandle {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(());
@@ -368,6 +376,11 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                     .get_or_init(CaptureState::new)
                     .set_input_shield_window(None);
             }
+            let state = CAPTURE.get_or_init(CaptureState::new);
+            state.block_keyboard.store(false, Ordering::Relaxed);
+            state.block_mouse.store(false, Ordering::Relaxed);
+            state.set_mouse_reference(None);
+            state.update_input_shield(false);
         })
         .map_err(|err| anyhow!("failed to spawn input capture thread: {err}"))?;
 

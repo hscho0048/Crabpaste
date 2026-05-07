@@ -3,7 +3,7 @@ use crate::clipboard::{start_worker, ClipboardObserved};
 use crate::config::{load_or_create_state, save_state, PersistedState};
 use crate::discovery::{self, DiscoveryHandle};
 use crate::http_api;
-use crate::input::{self, CapturedInput, InputCaptureHandle};
+use crate::input::{self, CapturedInput};
 use crate::util::now_epoch_s;
 use anyhow::{Context, Result};
 use std::time::Duration;
@@ -26,7 +26,8 @@ pub struct RunningAgent {
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: Option<tokio::task::JoinHandle<()>>,
     clipboard_bridge_task: Option<tokio::task::JoinHandle<()>>,
-    input_capture: Option<InputCaptureHandle>,
+    input_capture_shutdown_tx: Option<oneshot::Sender<()>>,
+    input_capture_task: Option<tokio::task::JoinHandle<()>>,
     input_bridge_task: Option<tokio::task::JoinHandle<()>>,
     connector_task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -57,8 +58,12 @@ impl RunningAgent {
             handle.abort();
         }
 
-        input::set_remote_control_enabled(false);
-        self.input_capture.take();
+        if let Some(tx) = self.input_capture_shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.input_capture_task.take() {
+            let _ = handle.await;
+        }
 
         if let Some(handle) = self.input_bridge_task.take() {
             handle.abort();
@@ -85,7 +90,12 @@ impl Drop for RunningAgent {
         }
 
         input::set_remote_control_enabled(false);
-        self.input_capture.take();
+        if let Some(tx) = self.input_capture_shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.input_capture_task.take() {
+            handle.abort();
+        }
 
         if let Some(handle) = self.input_bridge_task.take() {
             handle.abort();
@@ -113,13 +123,8 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
     let runtime = AppRuntime::new(paths, persisted.clone(), clipboard);
     let clipboard_bridge_task = spawn_clipboard_bridge(runtime.clone(), observed_rx);
     let (input_tx, input_rx) = mpsc::unbounded_channel();
-    let input_capture = match input::start_capture(input_tx) {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            tracing::warn!("input capture is disabled: {err:#}");
-            None
-        }
-    };
+    let (input_capture_shutdown_tx, input_capture_shutdown_rx) = oneshot::channel();
+    let input_capture_task = spawn_input_capture_watchdog(input_tx, input_capture_shutdown_rx);
     let input_bridge_task = spawn_input_bridge(runtime.clone(), input_rx);
     let discovery = discovery::start(runtime.clone()).await?;
     let connector_task = spawn_connector_loop(runtime.clone());
@@ -137,7 +142,8 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
         shutdown_tx: Some(shutdown_tx),
         server_task: Some(server_task),
         clipboard_bridge_task: Some(clipboard_bridge_task),
-        input_capture,
+        input_capture_shutdown_tx: Some(input_capture_shutdown_tx),
+        input_capture_task: Some(input_capture_task),
         input_bridge_task: Some(input_bridge_task),
         connector_task: Some(connector_task),
     })
@@ -183,6 +189,56 @@ fn spawn_input_bridge(
     tokio::spawn(async move {
         while let Some(event) = input_rx.recv().await {
             runtime.handle_local_input_captured(event).await;
+        }
+    })
+}
+
+fn spawn_input_capture_watchdog(
+    input_tx: mpsc::UnboundedSender<CapturedInput>,
+    mut shutdown_rx: oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let mut capture = match input::start_capture(input_tx.clone()) {
+                Ok(handle) => {
+                    tracing::debug!("input capture started");
+                    Some(handle)
+                }
+                Err(err) => {
+                    input::set_remote_control_enabled(false);
+                    tracing::warn!("input capture is unavailable, retrying: {err:#}");
+                    None
+                }
+            };
+
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => {
+                        input::set_remote_control_enabled(false);
+                        drop(capture);
+                        return;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        let Some(handle) = capture.as_ref() else {
+                            break;
+                        };
+                        if handle.is_finished() {
+                            input::set_remote_control_enabled(false);
+                            tracing::warn!("input capture stopped unexpectedly, restarting");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            drop(capture.take());
+            tokio::select! {
+                _ = &mut shutdown_rx => {
+                    input::set_remote_control_enabled(false);
+                    return;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
         }
     })
 }
