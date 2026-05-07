@@ -56,8 +56,11 @@ const RAW_MOUSE_USAGE_PAGE: u16 = 0x01;
 const RAW_MOUSE_USAGE: u16 = 0x02;
 const RAW_KEYBOARD_USAGE_PAGE: u16 = 0x01;
 const RAW_KEYBOARD_USAGE: u16 = 0x06;
+// Hook movement works for regular mice and precision touchpads. While blocked, keep the
+// local cursor near the crossed edge so movement can continue without a visible center warp.
 const USE_RAW_MOUSE_MOVE: bool = false;
 const USE_RAW_KEYBOARD_CAPTURE: bool = false;
+const BLOCKED_POINTER_EDGE_MARGIN: i32 = 64;
 const RI_KEY_BREAK: u16 = 0x0001;
 const RI_KEY_E0: u16 = 0x0002;
 const XBUTTON1_DATA: u32 = 0x0001;
@@ -161,11 +164,14 @@ impl CaptureState {
             .and_then(|guard| *guard)
     }
 
-    fn recenter_mouse_reference(&self) {
-        if let Some(center) = screen_center_position() {
-            self.set_mouse_reference(Some(center));
+    fn park_mouse_reference_near_edge(&self) {
+        if let Some(position) = current_mouse_position()
+            .and_then(parked_blocked_pointer_position)
+            .or_else(screen_center_position)
+        {
+            self.set_mouse_reference(Some(position));
             unsafe {
-                let _ = SetCursorPos(center.x, center.y);
+                let _ = SetCursorPos(position.x, position.y);
             }
         }
     }
@@ -624,6 +630,37 @@ fn virtual_screen_rect() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+fn parked_blocked_pointer_position(position: MousePosition) -> Option<MousePosition> {
+    let (left, top, width, height) = virtual_screen_rect()?;
+    let right = left + width - 1;
+    let bottom = top + height - 1;
+    let x_margin = BLOCKED_POINTER_EDGE_MARGIN.min((width - 1).max(0) / 2);
+    let y_margin = BLOCKED_POINTER_EDGE_MARGIN.min((height - 1).max(0) / 2);
+
+    let x = position.x.clamp(left, right);
+    let y = position.y.clamp(top, bottom);
+    let distance_left = (x - left).abs();
+    let distance_right = (right - x).abs();
+    let distance_top = (y - top).abs();
+    let distance_bottom = (bottom - y).abs();
+    let closest = distance_left
+        .min(distance_right)
+        .min(distance_top)
+        .min(distance_bottom);
+
+    let mut parked = MousePosition { x, y };
+    if closest == distance_left {
+        parked.x = left + x_margin;
+    } else if closest == distance_right {
+        parked.x = right - x_margin;
+    } else if closest == distance_top {
+        parked.y = top + y_margin;
+    } else {
+        parked.y = bottom - y_margin;
+    }
+    Some(parked)
+}
+
 fn wheel_delta_from_wparam(wparam: WPARAM) -> i32 {
     (((wparam >> 16) & 0xffff) as u16 as i16) as i32
 }
@@ -651,8 +688,8 @@ pub fn set_input_blocking(keyboard: bool, mouse: bool) {
     state.block_keyboard.store(keyboard, Ordering::Relaxed);
     state.block_mouse.store(mouse, Ordering::Relaxed);
     state.update_input_shield(mouse);
-    if mouse && !state.raw_mouse_available() {
-        state.recenter_mouse_reference();
+    if mouse && (!state.raw_mouse_available() || !USE_RAW_MOUSE_MOVE) {
+        state.park_mouse_reference_near_edge();
     } else {
         state.set_mouse_reference(None);
     }
@@ -784,7 +821,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                         state.send(InputEvent::MouseMove { dx, dy }, Some(position));
                     }
                     if should_block_mouse {
-                        state.recenter_mouse_reference();
+                        state.park_mouse_reference_near_edge();
                     } else {
                         state.set_mouse_reference(Some(position));
                     }
