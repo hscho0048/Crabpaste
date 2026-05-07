@@ -1184,6 +1184,11 @@ impl AppRuntime {
             return;
         }
 
+        if captured.event.is_mouse() {
+            self.notify_incoming_controllers_local_mouse_took_over(&captured)
+                .await;
+        }
+
         let settings = self.share_settings().await;
         if settings.pause_all {
             self.record_input_debug(
@@ -1238,6 +1243,34 @@ impl AppRuntime {
             }
             ControlState::Remote { client_id } => {
                 self.send_captured_input_to_peer(&client_id, captured).await;
+            }
+        }
+    }
+
+    async fn notify_incoming_controllers_local_mouse_took_over(&self, captured: &CapturedInput) {
+        let peer_ids = {
+            let mut boundaries = self.inner.incoming_control_boundaries.lock().await;
+            let peer_ids = boundaries.keys().cloned().collect::<Vec<_>>();
+            boundaries.clear();
+            peer_ids
+        };
+        if peer_ids.is_empty() {
+            return;
+        }
+
+        self.set_keyboard_focus(None).await;
+        let boundary = captured
+            .mouse_position
+            .and_then(boundary_for_position)
+            .unwrap_or(ScreenPosition::Center);
+        for peer_id in peer_ids {
+            let envelope = WsEnvelope::ControlReturn {
+                source_device_id: self.local_id().await,
+                target_device_id: peer_id.clone(),
+                boundary,
+            };
+            if let Err(err) = self.send_to_peer(&peer_id, envelope).await {
+                tracing::debug!(peer = %peer_id, "failed to notify local mouse takeover: {err:#}");
             }
         }
     }
