@@ -13,47 +13,69 @@
     <div class="content-inner">
       <div class="page-header">
         <div>
-          <h1 class="page-title">Dashboard</h1>
+          <h1 class="page-title" data-i18n="dashboard.pageTitle">Dashboard</h1>
           <p class="page-meta" id="dashboard-device">Loading...</p>
         </div>
         <div class="button-row">
-          <button id="return-local" class="button">Return local</button>
-          <a class="button primary" href="crabpaste_ui_streams.html">Edit layout</a>
+          <button id="generate-code" class="button primary" data-i18n="dashboard.generateCode">Generate code</button>
+          <a class="button" href="crabpaste_ui_pairing.html" data-i18n="dashboard.pairing">Pairing</a>
+          <button id="return-local" class="button" data-i18n="common.returnLocal">Return local</button>
         </div>
       </div>
 
+      <section class="hero-grid">
+        <article class="pair-card">
+          <div class="device-row">
+            <div>
+              <p class="eyebrow" data-i18n="dashboard.pairCode">Pairing code</p>
+              <p id="pair-code-text" class="pair-code">------</p>
+              <p id="pair-code-expiry" class="status-line" data-i18n="dashboard.pairingHint">Generate a code when pairing another PC.</p>
+            </div>
+            <a class="button" href="crabpaste_ui_pairing.html" data-i18n="dashboard.openPairing">Open pairing</a>
+          </div>
+        </article>
+        <article class="tool-panel address-panel">
+          <p class="eyebrow" data-i18n="dashboard.addressEyebrow">This PC</p>
+          <div class="copy-line">
+            <span id="dashboard-address" class="mono">-</span>
+            <button id="copy-address" class="button ghost" data-i18n="common.copy">Copy</button>
+          </div>
+          <div id="dashboard-recovery" class="channel-list"></div>
+        </article>
+      </section>
+
       <div class="grid four">
         <article class="status-tile">
-          <p class="tile-label">Control</p>
+          <p class="tile-label" data-i18n="dashboard.controlLabel">Control</p>
           <p class="tile-value" id="tile-control">-</p>
           <p class="tile-note" id="tile-control-note">-</p>
         </article>
         <article class="status-tile">
-          <p class="tile-label">Paired</p>
+          <p class="tile-label" data-i18n="dashboard.pairedLabel">Paired</p>
           <p class="tile-value" id="tile-paired">0</p>
           <p class="tile-note" id="tile-paired-note">Trusted devices</p>
         </article>
         <article class="status-tile">
-          <p class="tile-label">Nearby</p>
+          <p class="tile-label" data-i18n="common.nearby">Nearby</p>
           <p class="tile-value" id="tile-nearby">0</p>
-          <p class="tile-note">mDNS discovery</p>
+          <p class="tile-note" data-i18n="dashboard.tileNearbyNote">mDNS discovery</p>
         </article>
         <article class="status-tile">
-          <p class="tile-label">Sharing</p>
+          <p class="tile-label" data-i18n="dashboard.sharingLabel">Sharing</p>
           <p class="tile-value" id="tile-sharing">-</p>
           <p class="tile-note" id="tile-sharing-note">-</p>
         </article>
       </div>
 
       <section class="section">
-        <h2 class="section-heading">Sharing status</h2>
+        <h2 class="section-heading" data-i18n="dashboard.sharingStatus">Sharing status</h2>
         <div class="tool-panel" style="padding: 18px;">
           <div class="device-row">
             <div>
-              <p class="toggle-title">Global sharing settings</p>
-              <p class="toggle-copy">Edit these in one place so every screen reflects the same state.</p>
+              <p class="toggle-title" data-i18n="dashboard.sharingTitle">Global sharing settings</p>
+              <p class="toggle-copy" data-i18n="dashboard.sharingSubtitle">Edit these in one place so every screen reflects the same state.</p>
             </div>
-            <a class="button primary" href="crabpaste_ui_setting.html">Manage sharing</a>
+            <a class="button primary" href="crabpaste_ui_setting.html" data-i18n="dashboard.sharingManage">Manage sharing</a>
           </div>
           <div id="sharing-summary" class="channel-list"></div>
         </div>
@@ -61,19 +83,19 @@
 
       <section class="section split">
         <div>
-          <h2 class="section-heading">Connected devices</h2>
-          <div id="connected-devices" class="grid"></div>
+          <h2 class="section-heading" data-i18n="dashboard.availableDevices">Available devices</h2>
+          <div id="available-devices" class="grid"></div>
         </div>
         <aside>
-          <h2 class="section-heading">Recovery</h2>
+          <h2 class="section-heading" data-i18n="dashboard.recovery">Recovery</h2>
           <div class="tool-panel" style="padding: 18px;">
-            <p class="eyebrow">Emergency return</p>
+            <p class="eyebrow" data-i18n="dashboard.recoveryEyebrow">Input recovery</p>
             <div class="button-row" style="margin-top: 10px;">
               <span class="kbd">Ctrl</span>
               <span class="kbd">Alt</span>
               <span class="kbd">L</span>
             </div>
-            <p class="status-line" id="recovery-status">Local control is available from this device.</p>
+            <p class="status-line" id="recovery-status" data-i18n="dashboard.recoveryLocal">Local control is available from this device.</p>
           </div>
         </aside>
       </section>

@@ -101,30 +101,14 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Build workspace binaries
+      - name: Install Tauri CLI
         shell: pwsh
-        run: cargo build --release -p crabpaste-gui -p crabpaste-cli --target ${{ matrix.target }}
-
-      - name: Install cargo-about
-        shell: pwsh
-        run: cargo install --locked cargo-about
-
-      - name: Generate third-party licenses
-        shell: pwsh
-        run: cargo about generate about.hbs --config about.toml > THIRD_PARTY_LICENSES.generated.md
-
-      - name: Package portable ZIP
-        shell: pwsh
-        run: >
-          .\scripts\package-windows-portable.ps1
-          -Target ${{ matrix.target }}
-          -Version ${{ needs.meta.outputs.version }}
-          -OutDir dist
+        run: cargo install tauri-cli --version 2.10.1 --locked
 
       - name: Build MSI
         shell: pwsh
         run: >
-          .\scripts\build-msi.ps1
+          .\scripts\build-tauri-msi.ps1
           -Target ${{ matrix.target }}
           -Version ${{ needs.meta.outputs.version }}
           -OutDir dist
@@ -133,9 +117,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: release-windows-${{ matrix.arch }}
-          path: |
-            dist/*.zip
-            dist/*.msi
+          path: dist/*.msi
           if-no-files-found: error
 
   publish:

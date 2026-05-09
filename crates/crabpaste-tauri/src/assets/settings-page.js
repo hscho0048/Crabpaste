@@ -10,9 +10,12 @@
     invoke,
     loadShellStatus,
     normalizeInputMode,
+    readLanguage,
     renderToggle,
+    setLanguage,
     setToggle,
-    shareSettings
+    shareSettings,
+    t
   } = window.CrabpasteUI;
 
   let allowImages = true;
@@ -31,28 +34,45 @@
     if (dirty && !force) return;
 
     try {
-      const info = await invoke("get_info");
+      const [info, debug] = await Promise.all([invoke("get_info"), invoke("get_input_debug")]);
       $("device-name").value = info.device.device_name;
       $("poll-ms").value = info.poll_interval_ms;
       $("bind-addr").textContent = info.bind_addr;
       $("device-id").textContent = info.device.device_id;
       $("control-state").textContent = controlLabel(info.control_status);
+      $("app-language").value = readLanguage();
       allowImages = info.device.supports_images;
       Object.assign(sharing, shareSettings(info.share_settings));
       renderToggles();
       renderSummary();
+      renderRecovery(debug);
     } catch (error) {
       console.error(error);
-      $("save-status").textContent = "Failed to load settings.";
+      $("save-status").textContent = t("common.failed", { error: "load settings" });
+    }
+  }
+
+  function renderRecovery(debug) {
+    const platform = debug?.platform ?? {};
+    const recovery = $("recovery-pill");
+    if (debug?.input_recovery_active) {
+      recovery.textContent = t("dashboard.recovering");
+      recovery.className = "pill warn";
+    } else if (!platform.input_desktop_is_default) {
+      recovery.textContent = t("common.secureDesktop");
+      recovery.className = "pill warn";
+    } else {
+      recovery.textContent = t("settings.ready");
+      recovery.className = "pill good";
     }
   }
 
   function renderToggles() {
     $("sharing-toggles").innerHTML = [
-      row("pauseAll", "Pause all", sharing.pauseAll),
-      row("shareClipboard", "Clipboard", sharing.shareClipboard),
+      row("pauseAll", t("settings.pauseAll"), sharing.pauseAll),
+      row("shareClipboard", t("common.clipboard"), sharing.shareClipboard),
       modeRow(),
-      row("allowImages", "Clipboard images", allowImages)
+      row("allowImages", t("settings.images"), allowImages)
     ].join("");
   }
 
@@ -69,9 +89,9 @@
 
   function copyFor(key) {
     const copy = {
-      pauseAll: "Immediately stops sharing and releases remote control.",
-      shareClipboard: "Text and image clipboard events.",
-      allowImages: "PNG clipboard images."
+      pauseAll: t("settings.pauseAllCopy"),
+      shareClipboard: t("settings.clipboardCopy"),
+      allowImages: t("settings.allowImagesCopy")
     };
     return copy[key];
   }
@@ -80,10 +100,10 @@
     return `
       <div class="toggle-row mode-row">
         <div>
-          <p class="toggle-title">Input mode</p>
+          <p class="toggle-title">${escapeHtml(t("common.input"))}</p>
           <p class="toggle-copy">${escapeHtml(inputModeLabel(effectiveInputMode(sharing)))}</p>
         </div>
-        <div class="mode-select" role="group" aria-label="Input mode">
+        <div class="mode-select" role="group" aria-label="${escapeHtml(t("common.input"))}">
           ${modeButton("off")}
           ${modeButton("full")}
           ${modeButton("keyboard_only")}
@@ -107,10 +127,10 @@
   function renderSummary() {
     const mode = effectiveInputMode(sharing);
     $("channel-summary").innerHTML = [
-      channelPill("Clipboard", sharing.shareClipboard),
-      `<span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>`,
-      channelPill("Images", allowImages),
-      channelPill("Paused", sharing.pauseAll)
+      channelPill(t("common.clipboard"), sharing.shareClipboard),
+      `<span class="channel ${mode === "off" ? "" : "on"}">${escapeHtml(t("common.input"))} ${escapeHtml(inputModeLabel(mode))}</span>`,
+      channelPill(t("common.images"), allowImages),
+      channelPill(t("common.paused"), sharing.pauseAll)
     ].join("");
   }
 
@@ -148,13 +168,13 @@
       update[key] = sharing[key];
     }
 
-    $("save-status").textContent = "Applying...";
+    $("save-status").textContent = t("common.apply");
     try {
       await invoke("update_preferences", { update });
-      $("save-status").textContent = "Applied.";
+      $("save-status").textContent = t("common.applied");
       await loadShellStatus();
     } catch (error) {
-      $("save-status").textContent = `Failed: ${error}`;
+      $("save-status").textContent = t("common.failed", { error });
       await loadSettings({ force: true });
     }
   }
@@ -165,16 +185,16 @@
     const status = $("save-status");
 
     if (!name) {
-      status.textContent = "Device name cannot be empty.";
+      status.textContent = t("settings.emptyDeviceName");
       return;
     }
 
     if (Number.isNaN(pollMs) || pollMs < 100) {
-      status.textContent = "Poll interval must be at least 100ms.";
+      status.textContent = t("settings.pollInvalid");
       return;
     }
 
-    status.textContent = "Saving...";
+    status.textContent = t("common.saving");
     try {
       await invoke("update_preferences", {
         update: {
@@ -185,10 +205,10 @@
         }
       });
       dirty = false;
-      status.textContent = "Saved.";
+      status.textContent = t("settings.saved");
       await Promise.all([loadSettings({ force: true }), loadShellStatus()]);
     } catch (error) {
-      status.textContent = `Failed: ${error}`;
+      status.textContent = t("common.failed", { error });
     }
   }
 
@@ -197,8 +217,16 @@
       await invoke("return_control_to_local");
       await Promise.all([loadSettings(), loadShellStatus()]);
     } catch (error) {
-      $("save-status").textContent = `Failed: ${error}`;
+      $("save-status").textContent = t("common.failed", { error });
     }
+  }
+
+  function changeLanguage() {
+    setLanguage($("app-language").value);
+    $("app-language").value = readLanguage();
+    renderToggles();
+    renderSummary();
+    loadSettings({ force: true });
   }
 
   document.addEventListener("click", (event) => {
@@ -219,6 +247,12 @@
 
   $("save-settings").addEventListener("click", saveSettings);
   $("return-local").addEventListener("click", returnLocal);
+  $("app-language").addEventListener("change", changeLanguage);
+  document.addEventListener("crabpaste:language-changed", () => {
+    $("app-language").value = readLanguage();
+    renderToggles();
+    renderSummary();
+  });
 
   loadSettings({ force: true });
   setInterval(loadSettings, 3000);

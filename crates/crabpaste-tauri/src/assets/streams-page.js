@@ -8,12 +8,14 @@
     invoke,
     loadShellStatus,
     shareSettings,
-    statusPill
+    statusPill,
+    t
   } = window.CrabpasteUI;
 
   const positions = ["top", "left", "right", "bottom"];
   let localInfo = null;
   let peers = [];
+  let activeDeviceIds = new Set();
   let assignments = {};
   let selectedDeviceId = null;
   let dirty = false;
@@ -22,24 +24,52 @@
 
   async function loadLayout() {
     try {
-      [localInfo, peers] = await Promise.all([invoke("get_info"), invoke("get_peers")]);
+      const [info, savedPeers, discovered, debug] = await Promise.all([
+        invoke("get_info"),
+        invoke("get_peers"),
+        invoke("get_discovered"),
+        invoke("get_input_debug")
+      ]);
+      localInfo = info;
+      activeDeviceIds = new Set(debug?.active_connection_ids ?? []);
+      const discoveredIds = new Set(discovered.map((device) => String(device.device_id ?? "")));
+      peers = savedPeers.filter((peer) => {
+        const deviceId = String(peer.device_id ?? "");
+        return activeDeviceIds.has(deviceId) || discoveredIds.has(deviceId);
+      });
+
+      const availableIds = new Set(peers.map((peer) => String(peer.device_id ?? "")));
       assignments = {};
       for (const layout of localInfo.screen_layouts ?? []) {
-        if (layout.device_id !== localInfo.device.device_id && layout.position !== "center") {
+        if (
+          layout.device_id !== localInfo.device.device_id &&
+          layout.position !== "center" &&
+          availableIds.has(layout.device_id)
+        ) {
           assignments[layout.position] = layout.device_id;
         }
       }
       dirty = false;
+      if (selectedDeviceId && !availableIds.has(selectedDeviceId)) selectedDeviceId = null;
       if (!selectedDeviceId && peers[0]) selectedDeviceId = peers[0].device_id;
       renderLayout();
     } catch (error) {
       console.error(error);
-      $("layout-summary").textContent = "Failed to load layout.";
+      $("layout-summary").textContent = t("layout.failed");
     }
   }
 
+  function positionLabel(position) {
+    return t(`layout.position.${position}`);
+  }
+
   function renderLayout() {
-    $("layout-summary").textContent = `${localInfo.device.device_name} is the host. ${Object.keys(assignments).length} remote position set.`;
+    const count = Object.keys(assignments).length;
+    $("layout-summary").textContent = t("layout.assignedSummary", {
+      name: localInfo.device.device_name,
+      count,
+      plural: count === 1 ? "" : "s"
+    });
     renderHost();
     renderDropZones();
     renderDevices();
@@ -50,8 +80,8 @@
     $("host-zone").innerHTML = `
       <div class="layout-card host">
         <p class="layout-card-title">${escapeHtml(localInfo.device.device_name)}</p>
-        <p class="layout-card-meta">Host - center</p>
-        <div class="channel-list">${statusPill("Local", "info")}</div>
+        <p class="layout-card-meta">${escapeHtml(t("layout.hostCenter"))}</p>
+        <div class="channel-list">${statusPill(t("common.local"), "info")}</div>
       </div>`;
   }
 
@@ -62,7 +92,7 @@
       const peer = peers.find((item) => item.device_id === deviceId);
       if (!peer) {
         zone.className = "drop-zone empty";
-        zone.innerHTML = position[0].toUpperCase() + position.slice(1);
+        zone.innerHTML = escapeHtml(t("layout.dropPosition", { position: positionLabel(position) }));
         continue;
       }
 
@@ -72,9 +102,9 @@
       zone.innerHTML = `
         <div class="layout-card" draggable="true" data-layout-device="${escapeHtml(peer.device_id)}">
           <p class="layout-card-title">${escapeHtml(peer.device_name)}</p>
-          <p class="layout-card-meta">Client - ${escapeHtml(position)}</p>
+          <p class="layout-card-meta">${escapeHtml(t("layout.clientPosition", { position: positionLabel(position) }))}</p>
           <div class="channel-list">
-            <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
+            <span class="channel ${mode === "off" ? "" : "on"}">${escapeHtml(t("common.input"))} ${escapeHtml(inputModeLabel(mode))}</span>
           </div>
         </div>`;
     }
@@ -83,7 +113,7 @@
   function renderDevices() {
     const container = $("layout-devices");
     if (peers.length === 0) {
-      container.innerHTML = `<div class="empty-state">Pair a device first.</div>`;
+      container.innerHTML = `<div class="empty-state">${escapeHtml(t("layout.noAvailable"))}</div>`;
       return;
     }
 
@@ -91,20 +121,21 @@
       const assignedPosition = Object.entries(assignments).find(([, id]) => id === peer.device_id)?.[0];
       const sharing = shareSettings(localInfo.share_settings);
       const mode = effectiveInputMode(sharing);
+      const connected = activeDeviceIds.has(String(peer.device_id ?? ""));
       return `
         <article class="device-card" draggable="true" data-layout-device="${escapeHtml(peer.device_id)}">
           <div class="device-row">
             <div class="device-main">
-              <span class="device-icon" aria-hidden="true"></span>
-              <div>
-                <h3 class="device-name">${escapeHtml(peer.device_name)}</h3>
-                <p class="device-meta">${escapeHtml(assignedPosition ?? "unplaced")}</p>
+                <span class="device-icon" aria-hidden="true"></span>
+                <div>
+                  <h3 class="device-name">${escapeHtml(peer.device_name)}</h3>
+                <p class="device-meta">${escapeHtml(assignedPosition ? positionLabel(assignedPosition) : t("layout.unplaced"))}</p>
+                </div>
               </div>
-            </div>
-            ${statusPill(assignedPosition ?? "Ready", assignedPosition ? "good" : "info")}
+            ${statusPill(assignedPosition ? positionLabel(assignedPosition) : (connected ? t("common.connected") : t("common.available")), assignedPosition || connected ? "good" : "info")}
           </div>
           <div class="channel-list">
-            <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
+            <span class="channel ${mode === "off" ? "" : "on"}">${escapeHtml(t("common.input"))} ${escapeHtml(inputModeLabel(mode))}</span>
           </div>
         </article>`;
     }).join("");
@@ -113,25 +144,29 @@
   function renderInspector() {
     const peer = peers.find((item) => item.device_id === selectedDeviceId) ?? peers[0];
     if (!peer) {
-      $("layout-inspector").innerHTML = `<p class="status-line">No device selected.</p>`;
+      $("layout-inspector").innerHTML = `<p class="status-line">${escapeHtml(t("layout.noSelected"))}</p>`;
       return;
     }
 
     const assignedPosition = Object.entries(assignments).find(([, id]) => id === peer.device_id)?.[0];
+    const sharing = shareSettings(localInfo.share_settings);
+    const mode = effectiveInputMode(sharing);
+    const controlDisabled = !activeDeviceIds.has(String(peer.device_id ?? "")) || sharing.pauseAll || mode === "off";
     $("layout-inspector").innerHTML = `
-      <p class="eyebrow">Device</p>
+      <p class="eyebrow">${escapeHtml(t("layout.device"))}</p>
       <h3 class="device-name">${escapeHtml(peer.device_name)}</h3>
       <p class="device-meta mono">${escapeHtml(peer.device_id)}</p>
       <div class="button-row" style="margin-top: 14px;">
-        ${positions.map((position) => `<button data-place="${position}" data-device="${escapeHtml(peer.device_id)}" class="button ${assignedPosition === position ? "primary" : ""}">${position}</button>`).join("")}
+        ${positions.map((position) => `<button data-place="${position}" data-device="${escapeHtml(peer.device_id)}" class="button ${assignedPosition === position ? "primary" : ""}">${escapeHtml(positionLabel(position))}</button>`).join("")}
       </div>
       <div class="button-row" style="margin-top: 10px;">
-        <button data-control-target="${escapeHtml(peer.device_id)}" class="button primary">Control</button>
-        <button data-clear-device="${escapeHtml(peer.device_id)}" class="button ghost">Clear</button>
+        <button data-control-target="${escapeHtml(peer.device_id)}" class="button primary" ${controlDisabled ? "disabled" : ""}>${escapeHtml(t("common.control"))}</button>
+        <button data-clear-device="${escapeHtml(peer.device_id)}" class="button ghost">${escapeHtml(t("common.clear"))}</button>
       </div>`;
   }
 
   function assignDevice(deviceId, position) {
+    if (!peers.some((peer) => peer.device_id === deviceId)) return;
     for (const key of positions) {
       if (assignments[key] === deviceId || key === position) delete assignments[key];
     }
@@ -189,11 +224,11 @@
   async function saveLayout() {
     try {
       await invoke("update_screen_layouts", { layouts: layoutPayload() });
-      $("layout-summary").textContent = "Layout saved.";
+      $("layout-summary").textContent = t("layout.saved");
       dirty = false;
       await loadShellStatus();
     } catch (error) {
-      alert(`Failed: ${error}`);
+      alert(t("common.failed", { error }));
     }
   }
 
@@ -202,7 +237,7 @@
       await invoke("set_control_target", { deviceId });
       await loadShellStatus();
     } catch (error) {
-      alert(`Failed: ${error}`);
+      alert(t("common.failed", { error }));
     }
   }
 

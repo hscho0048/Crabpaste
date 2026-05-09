@@ -9,12 +9,11 @@
     invoke,
     loadShellStatus,
     shareSettings,
-    statusPill
+    statusPill,
+    t
   } = window.CrabpasteUI;
 
-  let countdownTimer = null;
-
-  initShell({ activePage: "devices", footer: "pair" });
+  initShell({ activePage: "devices" });
 
   function discoveredAddress(device) {
     const host = preferredAddress(device.addresses) || device.host;
@@ -53,108 +52,118 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadInfo(), loadPairedDevices(), loadDiscoveredDevices()]);
-  }
-
-  async function loadInfo() {
-    try {
-      const info = await invoke("get_info");
-      const host = info.device?.advertised_address || info.bind_addr?.split(":")[0] || "127.0.0.1";
-      $("my-address").value = formatHostPort(host, info.device.listen_port);
-    } catch (error) {
-      console.error(error);
-    }
-  }
-
-  async function loadPairedDevices() {
     const container = $("paired-devices");
-
+    const nearbyContainer = $("discovered-devices");
     try {
-      const [peers, info] = await Promise.all([invoke("get_peers"), invoke("get_info")]);
+      const [peers, discovered, info, debug] = await Promise.all([
+        invoke("get_peers"),
+        invoke("get_discovered"),
+        invoke("get_info"),
+        invoke("get_input_debug")
+      ]);
       const globalSharing = shareSettings(info.share_settings);
-      if (peers.length === 0) {
-        container.innerHTML = '<div class="empty-state">No trusted devices.</div>';
-        return;
-      }
-
-      container.innerHTML = peers.map((peer) => renderPeerCard(peer, globalSharing)).join("");
+      const trustedIds = new Set(peers.map((peer) => String(peer.device_id ?? "")));
+      const activeIds = new Set(debug?.active_connection_ids ?? []);
+      renderDiscoveredDevices(discovered, trustedIds);
+      renderPairedDevices(peers, discovered, activeIds, globalSharing);
     } catch (error) {
       console.error(error);
-      container.innerHTML = '<div class="empty-state">Failed to load trusted devices.</div>';
+      nearbyContainer.innerHTML = `<div class="empty-state">${escapeHtml(t("devices.failedAvailable"))}</div>`;
+      container.innerHTML = `<div class="empty-state">${escapeHtml(t("devices.failedSaved"))}</div>`;
     }
   }
 
-  function renderPeerCard(peer, globalSharing) {
+  function renderPairedDevices(peers, discovered, activeIds, globalSharing) {
+    const container = $("paired-devices");
+    if (peers.length === 0) {
+      container.innerHTML = `<div class="empty-state">${escapeHtml(t("devices.noSaved"))}</div>`;
+      return;
+    }
+
+    const discoveredById = new Map(discovered.map((device) => [String(device.device_id ?? ""), device]));
+    container.innerHTML = peers.map((peer) => (
+      renderPeerCard(peer, discoveredById.get(String(peer.device_id ?? "")), activeIds, globalSharing)
+    )).join("");
+  }
+
+  function renderPeerCard(peer, discoveredPeer, activeIds, globalSharing) {
     const deviceId = String(peer.device_id ?? "");
     const mode = effectiveInputMode(globalSharing);
+    const connected = activeIds.has(deviceId);
+    const available = Boolean(discoveredPeer);
+    const disabled = !connected || globalSharing.pauseAll || mode === "off";
+    const status = connected
+      ? { label: globalSharing.pauseAll ? t("common.paused") : t("common.connected"), tone: globalSharing.pauseAll ? "warn" : "good" }
+      : available
+        ? { label: t("common.available"), tone: "info" }
+        : { label: t("common.offline"), tone: "danger" };
+    const meta = available
+      ? `${discoveredAddress(discoveredPeer)} - ${deviceId.substring(0, 12)}`
+      : t("devices.savedPairingMeta", { port: peer.port, id: deviceId.substring(0, 12) });
     return `
-      <article class="device-card">
+      <article class="device-card${connected || available ? "" : " offline"}">
         <div class="device-row">
           <div class="device-main">
             <span class="device-icon" aria-hidden="true"></span>
             <div>
               <h3 class="device-name">${escapeHtml(peer.device_name)}</h3>
-              <p class="device-meta">Port ${escapeHtml(peer.port)} - ${escapeHtml(deviceId.substring(0, 12))}</p>
+              <p class="device-meta">${escapeHtml(meta)}</p>
             </div>
           </div>
           <div class="button-row">
-            ${statusPill(globalSharing.pauseAll ? "Paused" : "Trusted", globalSharing.pauseAll ? "warn" : "good")}
-            <button data-control-target="${escapeHtml(deviceId)}" class="button primary">Control</button>
-            <button data-remove-peer="${escapeHtml(deviceId)}" class="button danger">Remove</button>
+            ${statusPill(status.label, status.tone)}
+            <button data-control-target="${escapeHtml(deviceId)}" class="button primary" ${disabled ? "disabled" : ""}>${escapeHtml(t("common.control"))}</button>
+            <button data-remove-peer="${escapeHtml(deviceId)}" class="button danger">${escapeHtml(t("common.remove"))}</button>
           </div>
         </div>
         <div class="channel-list">
-          ${channelPill("Clipboard", globalSharing.shareClipboard)}
-          <span class="channel ${mode === "off" ? "" : "on"}">Input ${escapeHtml(inputModeLabel(mode))}</span>
+          ${channelPill(t("common.clipboard"), globalSharing.shareClipboard)}
+          <span class="channel ${mode === "off" ? "" : "on"}">${escapeHtml(t("common.input"))} ${escapeHtml(inputModeLabel(mode))}</span>
         </div>
-        <p class="status-line">Sharing controls are managed from the Sharing screen.</p>
+        <p class="status-line">${escapeHtml(t("devices.sharingManaged"))}</p>
       </article>`;
   }
 
-  async function loadDiscoveredDevices() {
+  function renderDiscoveredDevices(devices, trustedIds) {
     const container = $("discovered-devices");
+    if (devices.length === 0) {
+      container.innerHTML = `<div class="empty-state">${escapeHtml(t("devices.noAvailable"))}</div>`;
+      return;
+    }
 
-    try {
-      const devices = await invoke("get_discovered");
-      if (devices.length === 0) {
-        container.innerHTML = '<div class="empty-state">No nearby devices found.</div>';
-        return;
-      }
-
-      container.innerHTML = devices.map((device) => {
-        const address = discoveredAddress(device);
-        const deviceId = String(device.device_id ?? "");
-        return `
-          <article class="device-card">
-            <div class="device-row">
-              <div class="device-main">
-                <span class="device-icon" aria-hidden="true"></span>
-                <div>
-                  <h3 class="device-name">${escapeHtml(device.device_name)}</h3>
-                  <p class="device-meta">${escapeHtml(address)}</p>
-                </div>
-              </div>
-              <div class="button-row">
-                ${statusPill("Nearby", "info")}
-                <button data-pair-target="${escapeHtml(deviceId)}" class="button">Use device</button>
+    container.innerHTML = devices.map((device) => {
+      const address = discoveredAddress(device);
+      const deviceId = String(device.device_id ?? "");
+      const trusted = trustedIds.has(deviceId);
+      return `
+        <article class="device-card">
+          <div class="device-row">
+            <div class="device-main">
+              <span class="device-icon" aria-hidden="true"></span>
+              <div>
+                <h3 class="device-name">${escapeHtml(device.device_name)}</h3>
+                <p class="device-meta">${escapeHtml(address)}</p>
               </div>
             </div>
-          </article>`;
-      }).join("");
-    } catch (error) {
-      console.error(error);
-      container.innerHTML = '<div class="empty-state">Discovery failed.</div>';
-    }
+            <div class="button-row">
+              ${statusPill(trusted ? t("common.saved") : t("common.available"), trusted ? "good" : "info")}
+              ${trusted
+                ? `<button class="button" disabled>${escapeHtml(t("common.saved"))}</button>`
+                : `<button data-pair-address="${escapeHtml(address)}" class="button primary">${escapeHtml(t("common.pair"))}</button>`}
+            </div>
+          </div>
+        </article>`;
+    }).join("");
   }
 
   async function removePeer(deviceId) {
-    if (!confirm("Remove this trusted device?")) return;
+    if (!confirm(t("devices.removeConfirm"))) return;
 
     try {
       await invoke("remove_peer", { deviceId });
-      await Promise.all([loadPairedDevices(), loadShellStatus()]);
+      await Promise.all([refreshAll(), loadShellStatus()]);
     } catch (error) {
-      alert(`Failed: ${error}`);
+      alert(t("common.failed", { error }));
     }
   }
 
@@ -163,65 +172,10 @@
       await invoke("set_control_target", { deviceId });
       await loadShellStatus();
     } catch (error) {
-      alert(`Failed: ${error}`);
+      alert(t("common.failed", { error }));
     }
   }
 
-  async function generateCode() {
-    try {
-      const response = await invoke("generate_pair_code", { ttlSecs: 300 });
-      $("pair-code-text").textContent = response.code;
-      $("pair-code-display").classList.remove("hidden");
-
-      if (countdownTimer) clearInterval(countdownTimer);
-      countdownTimer = setInterval(() => {
-        const remaining = response.expires_at_epoch_s - Math.floor(Date.now() / 1000);
-        if (remaining <= 0) {
-          clearInterval(countdownTimer);
-          $("pair-code-expiry").textContent = "Expired";
-          return;
-        }
-        $("pair-code-expiry").textContent = `${remaining}s`;
-      }, 1000);
-    } catch (error) {
-      alert(`Failed: ${error}`);
-    }
-  }
-
-  async function doPair() {
-    const target = $("pair-target").value.trim();
-    const code = $("pair-code-input").value.trim();
-    const status = $("pair-status");
-
-    if (!target || !code) {
-      status.textContent = "Enter target and code.";
-      return;
-    }
-
-    status.textContent = "Pairing...";
-    try {
-      const name = await invoke("pair_outbound", { target, code });
-      status.textContent = `Paired with ${name}.`;
-      await loadPairedDevices();
-    } catch (error) {
-      status.textContent = `Failed: ${error}`;
-    }
-  }
-
-  function openPairModal() {
-    $("pair-modal").classList.remove("hidden");
-  }
-
-  function closePairModal() {
-    $("pair-modal").classList.add("hidden");
-  }
-
-  function setTarget(target) {
-    openPairModal();
-    $("pair-target").value = target;
-  }
-
-  document.addEventListener("crabpaste:open-pair-modal", openPairModal);
   document.addEventListener("click", (event) => {
     const removeButton = event.target.closest("[data-remove-peer]");
     if (removeButton) {
@@ -229,9 +183,9 @@
       return;
     }
 
-    const targetButton = event.target.closest("[data-pair-target]");
-    if (targetButton) {
-      setTarget(targetButton.dataset.pairTarget);
+    const pairAddress = event.target.closest("[data-pair-address]");
+    if (pairAddress) {
+      window.location.href = `crabpaste_ui_pairing.html?target=${encodeURIComponent(pairAddress.dataset.pairAddress)}`;
       return;
     }
 
@@ -241,11 +195,7 @@
     }
   });
 
-  $("open-pair").addEventListener("click", openPairModal);
   $("refresh-devices").addEventListener("click", refreshAll);
-  $("generate-code").addEventListener("click", generateCode);
-  $("do-pair").addEventListener("click", doPair);
-  $("close-pair-modal").addEventListener("click", closePairModal);
 
   refreshAll();
   setInterval(refreshAll, 3000);

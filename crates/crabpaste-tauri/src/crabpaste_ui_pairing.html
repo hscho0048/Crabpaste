@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Crabpaste | Pairing</title>
+  <link href="assets/common.css" rel="stylesheet"/>
+</head>
+<body>
+<div id="app-shell"></div>
+<main data-app-main class="shell">
+  <section class="content scrollbar">
+    <div class="content-inner">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" data-i18n="pairing.pageTitle">Pairing</h1>
+          <p class="page-meta" id="pairing-device">Loading...</p>
+        </div>
+        <div class="button-row">
+          <button id="refresh-pairing" class="button" data-i18n="common.refresh">Refresh</button>
+          <a class="button" href="crabpaste_ui_device.html" data-i18n="pairing.devices">Devices</a>
+        </div>
+      </div>
+
+      <div class="pairing-tabs" role="tablist">
+        <button class="tab-button active" data-tab="connect" type="button" data-i18n="pairing.connect">Connect</button>
+        <button class="tab-button" data-tab="receive" type="button" data-i18n="pairing.receive">Receive</button>
+      </div>
+
+      <section id="tab-receive" class="tab-panel hidden">
+        <div class="split">
+          <article class="pair-card">
+            <div class="device-row">
+              <div>
+                <p class="eyebrow" data-i18n="dashboard.pairCode">Pairing code</p>
+                <p id="pair-code-text" class="pair-code">------</p>
+                <p id="pair-code-expiry" class="status-line" data-i18n="pairing.generateFirst">Generate a code before pairing.</p>
+              </div>
+              <button id="generate-code" class="button primary" data-i18n="pairing.generateCode">Generate code</button>
+            </div>
+          </article>
+          <aside class="tool-panel address-panel">
+            <p class="eyebrow" data-i18n="pairing.addressEyebrow">This PC address</p>
+            <div class="copy-line">
+              <span id="my-address" class="mono">-</span>
+              <button id="copy-address" class="button ghost" data-i18n="common.copy">Copy</button>
+            </div>
+            <p id="receive-status" class="status-line"></p>
+          </aside>
+        </div>
+      </section>
+
+      <section id="tab-connect" class="tab-panel">
+        <div class="split">
+          <section>
+            <h2 class="section-heading" data-i18n="pairing.nearbyDevices">Nearby devices</h2>
+            <div id="discovered-devices" class="grid"></div>
+          </section>
+          <aside>
+            <h2 class="section-heading" data-i18n="pairing.manualConnect">Manual connect</h2>
+            <div class="tool-panel" style="padding: 18px;">
+              <div class="grid">
+                <div class="field">
+                  <label for="pair-target" data-i18n="pairing.target">Target</label>
+                  <input id="pair-target" class="input" type="text" placeholder="IP:port or device name" data-i18n-placeholder="pairing.targetPlaceholder"/>
+                </div>
+                <div class="field">
+                  <label for="pair-code-input" data-i18n="pairing.code">Code</label>
+                  <input id="pair-code-input" class="input mono" type="text" placeholder="6 digits" data-i18n-placeholder="pairing.codePlaceholder"/>
+                </div>
+                <button id="do-pair" class="button primary" data-i18n="common.pair">Pair</button>
+                <p id="pair-status" class="status-line"></p>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+  </section>
+</main>
+<script src="assets/shell.js"></script>
+<script src="assets/pairing-page.js"></script>
+</body>
+</html>

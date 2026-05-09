@@ -33,6 +33,7 @@ const MOUSE_MOVE_THROTTLE_MS: u64 = 4;
 const RETURN_CURSOR_INSET_PX: i32 = 8;
 const INPUT_DEBUG_RECENT_LIMIT: usize = 80;
 const INPUT_RECOVERY_COOLDOWN_MS: u64 = 2_500;
+const DISCOVERED_PEER_TTL_SECS: u64 = 180;
 
 #[derive(Debug, Clone)]
 pub struct ClipboardNotification {
@@ -245,14 +246,13 @@ impl AppRuntime {
     }
 
     pub async fn discovered_list(&self) -> Vec<DiscoveredPeer> {
-        let mut peers: Vec<DiscoveredPeer> = self
-            .inner
-            .discovered
-            .read()
-            .await
-            .values()
-            .cloned()
-            .collect();
+        let now = now_epoch_s();
+        let mut discovered = self.inner.discovered.write().await;
+        discovered.retain(|_, peer| {
+            now.saturating_sub(peer.last_seen_epoch_s) <= DISCOVERED_PEER_TTL_SECS
+        });
+
+        let mut peers: Vec<DiscoveredPeer> = discovered.values().cloned().collect();
         peers.sort_by(|a, b| {
             a.device_name
                 .cmp(&b.device_name)

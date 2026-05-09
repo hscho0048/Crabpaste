@@ -1,47 +1,73 @@
-# Rust build output
+# Build output
 /target/
 **/target/
-
-# Tauri and installer artifacts
 /dist/
-*.msi
-*.msix
-*.wixpdb
-*.exe
-*.appx
-*.appxbundle
-crates/crabpaste-tauri/src-tauri/gen/
-crates/crabpaste-tauri/src-tauri/target/
-packaging/wix/bin/
-packaging/wix/obj/
+/release/
+/debug/
 
-# Generated legal reports
-THIRD_PARTY_LICENSES.generated.md
-THIRD_PARTY_NOTICES.generated.md
-
-# JavaScript dependencies and caches
+# Tauri / frontend output
+/crates/crabpaste-tauri/dist/
+/crates/crabpaste-tauri/src-tauri/dist/
+/crates/crabpaste-tauri/src-tauri/gen/
 node_modules/
 .vite/
+vite.config.*.timestamp-*
+
+# Installer and package artifacts
+*.msi
+*.msix
+*.appx
+*.appxbundle
+*.cab
+*.wixpdb
+*.zip
+*.tar.gz
+*.tgz
+*.7z
+/packaging/wix/bin/
+/packaging/wix/obj/
+
+# Local signing keys and secrets
+.env
+.env.*
+!.env.example
+*.local
+*.p12
+*.pfx
+*.pem
+*.key
+*.snk
+
+# Generated reports
+/docs/*.generated.md
+/THIRD_PARTY_LICENSES.generated.md
+/THIRD_PARTY_NOTICES.generated.md
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+*.pid
+*.dmp
+*.pdb
+/logs/
+/tmp/
+/temp/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Logs and diagnostics
-*.log
-logs/
-
-# Local environment
-.env
-.env.*
-!.env.example
-
-# Editor and IDE state
+# Editor / IDE
 .idea/
 .vscode/
+.vs/
+.cursor/
 .claude/
 *.swp
 *.swo
+*~
 
 # OS metadata
 .DS_Store

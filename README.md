@@ -1,114 +1,129 @@
 # Crabpaste
 
-Crabpaste는 같은 LAN에 있는 신뢰된 기기 사이에서 클립보드, 마우스, 키보드 입력을 공유하는 Rust/Tauri 데스크톱 앱입니다.
+**언어:** [한국어](README.md) | [English](README.en.md)
 
-현재 제품 방향은 Tauri 앱 중심입니다. `crabpaste-core`는 기기 탐색, 페어링, 클립보드 동기화, 입력 라우팅, 로컬 HTTP/WebSocket 에이전트를 담당하고, Tauri 앱은 Windows 배포용 사용자 인터페이스를 제공합니다.
+Crabpaste는 같은 LAN 안의 Windows PC 여러 대에서 클립보드, 마우스, 키보드 입력을 공유하는 Rust/Tauri 데스크톱 앱입니다.
+
+한 PC에서 다른 PC를 페어링하면, 화면 가장자리 이동이나 수동 제어 버튼으로 입력 대상을 바꿀 수 있습니다. 텍스트와 PNG 이미지 클립보드 공유도 지원합니다.
 
 ## 주요 기능
 
-- mDNS 기반 LAN 기기 자동 탐색
-- 페어링 코드 기반 신뢰 기기 등록
+- 같은 LAN 안의 주변 기기 자동 발견
+- 6자리 코드 기반 기기 페어링
 - 텍스트 및 PNG 이미지 클립보드 공유
-- Screen Layout에서 지정한 방향으로 마우스/키보드 제어 이동
-- Windows `SendInput` 기반 키보드/마우스 입력 주입
-- 페어링된 기기 간 입력 패킷 암호화
-- Devices, Screen Layout, Sharing, Security 화면을 포함한 Tauri UI
-- Windows MSI 패키징
+- 마우스와 키보드 입력 공유
+- Screen Layout 기반 방향 배치
+- 연결 가능 기기와 저장된 기기 분리 표시
+- 한국어/영어 UI 언어 선택
+- Windows x64 및 Windows ARM64 MSI 빌드
 
-## Windows 권한 안내
+## 권장 환경
 
-Windows는 낮은 권한의 앱이 높은 권한의 창에 키보드 입력을 주입하는 것을 막습니다. 안정적인 키보드 공유를 위해 Crabpaste Windows 빌드는 관리자 권한을 요청하는 매니페스트를 포함합니다.
+- Windows 10/11
+- 같은 LAN 또는 같은 Wi-Fi에 연결된 PC 2대 이상
+- Windows 방화벽에서 Crabpaste 네트워크 접근 허용
+- 안정적인 입력 공유를 위해 관리자 권한 실행 권장
 
-앱 실행 시 UAC 확인창을 승인해야 합니다. 두 기기 모두 같은 최신 빌드를 실행하는 것을 권장합니다.
+Windows 보안 정책상 일반 권한 앱은 관리자 권한 창이나 secure desktop에 안정적으로 입력을 주입할 수 없습니다. UAC, 관리자 PowerShell, Ctrl+Alt+Delete 화면까지 고려한다면 Crabpaste를 관리자 권한으로 실행하는 것이 좋습니다.
 
-## 저장소 구조
+## 설치
 
-```text
-crates/
-  crabpaste-core/        에이전트, 탐색, 페어링, 클립보드, 입력 공유 핵심 로직
-  crabpaste-tauri/       Tauri 데스크톱 앱과 웹 UI
-  crabpaste-cli/         CLI 및 디버그 클라이언트
-  crabpaste-gui/         레거시 egui GUI
-packaging/              설치 패키지 관련 파일
-scripts/                빌드 보조 스크립트
-```
+GitHub Releases에서 PC 아키텍처에 맞는 MSI를 내려받아 모든 PC에 설치합니다.
 
-## 요구 사항
+- 일반 Intel/AMD Windows PC: `x64`
+- Snapdragon/ARM Windows PC: `arm64`
 
-- `rust-toolchain.toml`에 명시된 Rust toolchain
-- Windows 빌드용 MSVC toolchain
-- Cargo에서 실행 가능한 Tauri CLI
+설치 후 시작 메뉴에서 `Crabpaste`를 실행합니다.
 
-필요한 Windows 타깃 설치:
+## 사용 방법
 
-```powershell
-rustup target add x86_64-pc-windows-msvc
-rustup target add aarch64-pc-windows-msvc
-```
+1. 공유할 모든 PC에서 Crabpaste를 실행합니다.
+2. 연결을 받을 PC에서 `Pairing > Receive`로 이동해 6자리 코드를 생성합니다.
+3. 연결할 PC에서 `Pairing > Connect`로 이동합니다.
+4. 주변 기기가 보이면 선택하고, 보이지 않으면 `IP:port`를 직접 입력합니다.
+5. 6자리 코드를 입력해 페어링합니다.
+6. `Sharing` 화면에서 클립보드, 키보드, 마우스 공유 설정을 켭니다.
+7. `Screen Layout`에서 연결 가능한 기기를 위/아래/왼쪽/오른쪽에 배치합니다.
 
-## 개발 실행
+## UI 언어
 
-Tauri 앱 실행:
-
-```powershell
-cd C:\Users\choho\Crabpaste\crates\crabpaste-tauri\src-tauri
-cargo tauri dev
-```
-
-저장소 루트에서 기본 검증:
-
-```powershell
-cd C:\Users\choho\Crabpaste
-cargo fmt --all
-cargo check --workspace
-cargo test -p crabpaste-core
-cargo clippy --workspace --all-targets -- -D warnings
-```
+앱 안에서 `Sharing` 화면으로 이동한 뒤 `App language`에서 `한국어` 또는 `English`를 선택할 수 있습니다. 선택한 언어는 현재 PC에 저장되며 다음 실행 때도 유지됩니다.
 
 ## 빌드
+
+필수 도구:
+
+- Rust toolchain
+- Tauri CLI
+- .NET SDK
+- Windows MSI 빌드용 WiX 도구는 Tauri가 자동으로 준비합니다.
 
 Windows x64 MSI:
 
 ```powershell
-cd C:\Users\choho\Crabpaste\crates\crabpaste-tauri\src-tauri
-cargo tauri build --target x86_64-pc-windows-msvc
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0 -OutDir dist
 ```
 
 Windows ARM64 MSI:
 
 ```powershell
-cd C:\Users\choho\Crabpaste\crates\crabpaste-tauri\src-tauri
-cargo tauri build --target aarch64-pc-windows-msvc
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.2.0 -OutDir dist
 ```
 
-## 로컬 디버그 API
-
-내장 에이전트는 기본적으로 `45811` 포트를 사용합니다.
-
-입력 공유 상태 확인:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:45811/api/debug/input | ConvertTo-Json -Depth 8
-```
-
-현재 PC에 테스트 키 입력 주입:
-
-```powershell
-Invoke-RestMethod `
-  -Method Post `
-  -Uri http://127.0.0.1:45811/api/debug/input/key `
-  -ContentType "application/json" `
-  -Body '{"key":"A","delayMs":3000}'
-```
-
-## 데이터 위치
-
-Windows 로컬 상태 파일:
+결과물:
 
 ```text
-%APPDATA%\crabpaste\crabpaste\config\state.json
+dist\crabpaste-tauri-0.2.0-x64.msi
+dist\crabpaste-tauri-0.2.0-arm64.msi
 ```
+
+## GitHub Release
+
+`v*` 태그를 push하면 GitHub Actions가 Windows x64/ARM64 MSI를 빌드해 GitHub Release asset으로 업로드합니다.
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+## 개발 검증
+
+```powershell
+cargo fmt --all
+cargo check --workspace
+cargo test -p crabpaste-core
+```
+
+## 프로젝트 구조
+
+```text
+crates/
+  crabpaste-core/              LAN 발견, 페어링, 클립보드, 입력 공유 핵심 로직
+  crabpaste-tauri/src-tauri/   Tauri 백엔드
+  crabpaste-tauri/src/         Tauri 정적 UI
+  crabpaste-cli/               CLI
+  crabpaste-gui/               이전 egui GUI
+scripts/                       빌드 및 패키징 스크립트
+packaging/                     MSI 패키징 설정
+docs/                          배포, 개인정보, 법적 문서
+```
+
+## 문제 해결
+
+주변 기기가 보이지 않으면:
+
+- 두 PC가 같은 LAN에 있는지 확인합니다.
+- VPN 또는 모바일 핫스팟이 실제 LAN 주소보다 우선되는지 확인합니다.
+- Windows 방화벽에서 Crabpaste 네트워크 접근을 허용합니다.
+- 자동 발견이 안 되면 `Pairing > Connect`에서 `IP:port`를 직접 입력합니다.
+
+키보드/마우스가 동작하지 않으면:
+
+- 두 PC 모두 최신 빌드를 실행 중인지 확인합니다.
+- Crabpaste를 관리자 권한으로 실행합니다.
+- `Sharing`에서 입력 모드가 꺼져 있지 않은지 확인합니다.
+- 대상 PC가 현재 연결 가능 상태인지 확인합니다.
 
 ## 라이선스
 
-Crabpaste는 MIT License를 따릅니다. 자세한 내용은 `LICENSE`, `LEGAL.md`, `PRIVACY.md`, `THIRD_PARTY_LICENSES.md`, `THIRD_PARTY_NOTICES.md`를 확인하세요.
+Crabpaste는 MIT License를 따릅니다. 자세한 내용은 [LICENSE](LICENSE)를 확인하세요.
