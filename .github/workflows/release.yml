@@ -22,57 +22,6 @@ jobs:
           echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-  linux:
-    name: linux ${{ matrix.arch }}
-    needs: meta
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xorg-dev libgtk-3-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Build workspace binaries
-        run: cargo build --release -p crabpaste-gui -p crabpaste-cli --target ${{ matrix.target }}
-
-      - name: Install cargo-about
-        run: cargo install --locked cargo-about
-
-      - name: Generate third-party licenses
-        shell: bash
-        run: cargo about generate about.hbs --config about.toml > THIRD_PARTY_LICENSES.generated.md
-
-      - name: Package tarball
-        shell: bash
-        run: |
-          chmod +x ./scripts/package-linux.sh
-          ./scripts/package-linux.sh "${{ matrix.target }}" "${{ needs.meta.outputs.version }}" dist
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-linux-${{ matrix.arch }}
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
   windows:
     name: windows ${{ matrix.arch }}
     needs: meta
@@ -124,7 +73,6 @@ jobs:
     name: publish github release
     needs:
       - meta
-      - linux
       - windows
     runs-on: ubuntu-24.04
     steps:
