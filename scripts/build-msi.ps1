@@ -24,14 +24,15 @@ switch ($Target) {
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$DocsRoot = Join-Path $Root "docs"
 $GuiBinary = Join-Path $Root ("target/{0}/release/crabpaste.exe" -f $Target)
 $CliBinary = Join-Path $Root ("target/{0}/release/crabpastectl.exe" -f $Target)
 $WixProj = Join-Path $Root "packaging/wix/crabpaste.wixproj"
 $WixOutputRoot = Join-Path $Root "packaging/wix/bin"
 $WixObjRoot = Join-Path $Root "packaging/wix/obj"
 $OutDirAbs = Join-Path $Root $OutDir
-$GeneratedLicenses = Join-Path $Root "THIRD_PARTY_LICENSES.generated.md"
-$FallbackLicenses = Join-Path $Root "THIRD_PARTY_LICENSES.md"
+$GeneratedLicenses = Join-Path $DocsRoot "THIRD_PARTY_LICENSES.generated.md"
+$FallbackLicenses = Join-Path $DocsRoot "THIRD_PARTY_LICENSES.md"
 $ThirdPartyLicensePath = if (Test-Path $GeneratedLicenses) {
     (Resolve-Path $GeneratedLicenses).Path
 } else {

@@ -32,10 +32,10 @@
         <File Id="filLicense" Source="$(var.ProjectRoot)\LICENSE" KeyPath="yes" />
       </Component>
       <Component Id="cmpLegalMd" Guid="*">
-        <File Id="filLegalMd" Source="$(var.ProjectRoot)\LEGAL.md" KeyPath="yes" />
+        <File Id="filLegalMd" Source="$(var.ProjectRoot)\docs\LEGAL.md" KeyPath="yes" />
       </Component>
       <Component Id="cmpPrivacyMd" Guid="*">
-        <File Id="filPrivacyMd" Source="$(var.ProjectRoot)\PRIVACY.md" KeyPath="yes" />
+        <File Id="filPrivacyMd" Source="$(var.ProjectRoot)\docs\PRIVACY.md" KeyPath="yes" />
       </Component>
       <Component Id="cmpThirdPartyLicenses" Guid="*">
         <File Id="filThirdPartyLicenses" Source="$(var.ThirdPartyLicensePath)" KeyPath="yes" />

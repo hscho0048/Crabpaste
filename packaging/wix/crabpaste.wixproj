@@ -4,7 +4,7 @@
     <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <Version Condition="'$(Version)' == ''">0.2.0</Version>
     <OutputName Condition="'$(OutputName)' == ''">crabpaste-$(Version)-$(Platform)</OutputName>
-    <ThirdPartyLicensePath Condition="'$(ThirdPartyLicensePath)' == ''">$(MSBuildProjectDirectory)\..\..\THIRD_PARTY_LICENSES.md</ThirdPartyLicensePath>
+    <ThirdPartyLicensePath Condition="'$(ThirdPartyLicensePath)' == ''">$(MSBuildProjectDirectory)\..\..\docs\THIRD_PARTY_LICENSES.md</ThirdPartyLicensePath>
     <DefineConstants>
       Version=$(Version);
       GuiTargetPath=$(GuiTargetPath);

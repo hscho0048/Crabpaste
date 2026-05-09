@@ -24,6 +24,7 @@ case "$TARGET" in
 esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DOCS_DIR="$ROOT_DIR/docs"
 GUI_BIN="$ROOT_DIR/target/$TARGET/release/crabpaste"
 CLI_BIN="$ROOT_DIR/target/$TARGET/release/crabpastectl"
 
@@ -45,13 +46,13 @@ chmod +x "$STAGE_DIR/bin/crabpaste" "$STAGE_DIR/bin/crabpastectl"
 
 cp "$ROOT_DIR/README.md" "$STAGE_DIR/README.md"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"
-cp "$ROOT_DIR/LEGAL.md" "$STAGE_DIR/LEGAL.md"
-cp "$ROOT_DIR/PRIVACY.md" "$STAGE_DIR/PRIVACY.md"
+cp "$DOCS_DIR/LEGAL.md" "$STAGE_DIR/LEGAL.md"
+cp "$DOCS_DIR/PRIVACY.md" "$STAGE_DIR/PRIVACY.md"
 
-if [[ -f "$ROOT_DIR/THIRD_PARTY_LICENSES.generated.md" ]]; then
-  cp "$ROOT_DIR/THIRD_PARTY_LICENSES.generated.md" "$STAGE_DIR/THIRD_PARTY_LICENSES.md"
+if [[ -f "$DOCS_DIR/THIRD_PARTY_LICENSES.generated.md" ]]; then
+  cp "$DOCS_DIR/THIRD_PARTY_LICENSES.generated.md" "$STAGE_DIR/THIRD_PARTY_LICENSES.md"
 else
-  cp "$ROOT_DIR/THIRD_PARTY_LICENSES.md" "$STAGE_DIR/THIRD_PARTY_LICENSES.md"
+  cp "$DOCS_DIR/THIRD_PARTY_LICENSES.md" "$STAGE_DIR/THIRD_PARTY_LICENSES.md"
 fi
 
 cp "$ROOT_DIR/packaging/systemd/crabpaste.service" "$STAGE_DIR/packaging/systemd/crabpaste.service"

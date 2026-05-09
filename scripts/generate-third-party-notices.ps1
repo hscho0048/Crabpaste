@@ -1,1 +1,1 @@
-cargo about generate about.hbs --config about.toml > THIRD_PARTY_LICENSES.generated.md
+cargo about generate about.hbs --config about.toml > docs/THIRD_PARTY_LICENSES.generated.md
