@@ -1566,10 +1566,14 @@ impl AppRuntime {
             return;
         }
 
-        let boundary = captured
-            .mouse_position
-            .and_then(boundary_for_position)
-            .unwrap_or(ScreenPosition::Center);
+        let Some(boundary) = captured.mouse_position.and_then(boundary_for_position) else {
+            self.record_input_system_debug(
+                "local_mouse_takeover_ignored",
+                "local mouse movement stayed away from a return boundary",
+            )
+            .await;
+            return;
+        };
         self.set_keyboard_focus(None).await;
         self.return_incoming_controllers(boundary, "local_mouse_takeover")
             .await;
@@ -2868,11 +2872,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_mouse_takeover_returns_only_existing_incoming_controller() {
+    async fn local_trackpad_move_inside_screen_keeps_incoming_controller() {
         let runtime = test_runtime(InputShareMode::Full);
         let (tx, mut rx) = mpsc::unbounded_channel();
         runtime.register_connection(PEER_ID.to_string(), tx).await;
-        runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
         runtime
             .inner
             .incoming_control_boundaries
@@ -2885,20 +2888,19 @@ mod tests {
             .await;
 
         assert_eq!(runtime.current_keyboard_target().await, None);
-        assert!(!runtime
+        assert!(runtime
             .inner
             .incoming_control_boundaries
             .lock()
             .await
             .contains_key(PEER_ID));
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(WsEnvelope::ControlReturn {
-                target_device_id,
-                boundary: ScreenPosition::Center,
-                ..
-            }) if target_device_id == PEER_ID
-        ));
+        assert!(rx.try_recv().is_err());
+
+        let debug = runtime.input_debug_snapshot().await;
+        assert_eq!(
+            debug.recent.last().and_then(|entry| entry.note.as_deref()),
+            Some("local mouse movement stayed away from a return boundary")
+        );
     }
 
     #[tokio::test]

@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "crabpaste-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "crabpaste-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "crabpaste-gui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "crabpaste-core",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "crabpaste-tauri"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "crabpaste-core",
