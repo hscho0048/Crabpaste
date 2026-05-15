@@ -73,6 +73,7 @@ struct InnerState {
     pending_mouse_delta: Mutex<(i32, i32)>,
     held_input_releases: Mutex<HashMap<String, InputEvent>>,
     incoming_control_boundaries: Mutex<HashMap<String, ScreenPosition>>,
+    incoming_keyboard_sources: Mutex<HashSet<String>>,
     input_recovery_until_ms: Mutex<u64>,
     input_debug: Mutex<InputDebugState>,
     clipboard_tx: StdSender<ClipboardCommand>,
@@ -121,6 +122,7 @@ impl AppRuntime {
                 pending_mouse_delta: Mutex::new((0, 0)),
                 held_input_releases: Mutex::new(HashMap::new()),
                 incoming_control_boundaries: Mutex::new(HashMap::new()),
+                incoming_keyboard_sources: Mutex::new(HashSet::new()),
                 input_recovery_until_ms: Mutex::new(0),
                 input_debug: Mutex::new(InputDebugState::default()),
                 clipboard_tx: clipboard.apply_tx,
@@ -167,15 +169,7 @@ impl AppRuntime {
 
         let keyboard_focus_peer_id = self.current_keyboard_target().await;
         let mouse_control_peer_id = self.current_remote_client().await;
-        let mut incoming_controller_ids = self
-            .inner
-            .incoming_control_boundaries
-            .lock()
-            .await
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        incoming_controller_ids.sort();
+        let incoming_controller_ids = self.incoming_controller_ids().await;
         let input_recovery_until_ms = *self.inner.input_recovery_until_ms.lock().await;
         let now_ms = now_epoch_ms();
         let input_recovery_active = input_recovery_until_ms > now_ms;
@@ -306,7 +300,7 @@ impl AppRuntime {
             self.send_control_cancel(&peer_id, "manual_return_to_local")
                 .await;
         }
-        self.return_incoming_controllers(ScreenPosition::Center, "manual_return_to_local")
+        self.return_incoming_controllers(ScreenPosition::Center, "manual_return_to_local", false)
             .await;
         Ok(OperationStatus {
             ok: true,
@@ -324,7 +318,7 @@ impl AppRuntime {
             .await;
         self.set_keyboard_focus(None).await;
         self.set_control_state(ControlState::Local).await;
-        self.return_incoming_controllers(ScreenPosition::Center, reason)
+        self.return_incoming_controllers(ScreenPosition::Center, reason, false)
             .await;
         self.broadcast_control_cancel(reason).await;
         crate::input::set_remote_control_enabled(false);
@@ -335,7 +329,7 @@ impl AppRuntime {
             .await;
         self.set_keyboard_focus(None).await;
         self.set_control_state(ControlState::Local).await;
-        self.return_incoming_controllers(ScreenPosition::Center, reason)
+        self.return_incoming_controllers(ScreenPosition::Center, reason, false)
             .await;
         self.broadcast_control_cancel(reason).await;
         crate::input::set_remote_control_enabled(false);
@@ -864,6 +858,11 @@ impl AppRuntime {
             .await
             .remove(peer_id);
         self.inner
+            .incoming_keyboard_sources
+            .lock()
+            .await
+            .remove(peer_id);
+        self.inner
             .pending_control_handoffs
             .lock()
             .await
@@ -893,6 +892,10 @@ impl AppRuntime {
     }
 
     async fn current_incoming_controller(&self) -> Option<String> {
+        self.incoming_controller_ids().await.into_iter().next()
+    }
+
+    async fn incoming_controller_ids(&self) -> Vec<String> {
         let mut peer_ids = self
             .inner
             .incoming_control_boundaries
@@ -900,9 +903,18 @@ impl AppRuntime {
             .await
             .keys()
             .cloned()
-            .collect::<Vec<_>>();
+            .collect::<HashSet<_>>();
+        peer_ids.extend(
+            self.inner
+                .incoming_keyboard_sources
+                .lock()
+                .await
+                .iter()
+                .cloned(),
+        );
+        let mut peer_ids = peer_ids.into_iter().collect::<Vec<_>>();
         peer_ids.sort();
-        peer_ids.into_iter().next()
+        peer_ids
     }
 
     async fn current_outgoing_control_peer_ids(&self) -> Vec<String> {
@@ -1293,6 +1305,11 @@ impl AppRuntime {
             .lock()
             .await
             .insert(peer_id.to_string(), boundary);
+        self.inner
+            .incoming_keyboard_sources
+            .lock()
+            .await
+            .insert(peer_id.to_string());
 
         if let Some(position) = cursor_position_for_crossing(boundary) {
             let _ = crate::input::set_mouse_position(position);
@@ -1306,6 +1323,11 @@ impl AppRuntime {
         if let Err(err) = self.send_to_peer(peer_id, ack).await {
             self.inner
                 .incoming_control_boundaries
+                .lock()
+                .await
+                .remove(peer_id);
+            self.inner
+                .incoming_keyboard_sources
                 .lock()
                 .await
                 .remove(peer_id);
@@ -1347,6 +1369,11 @@ impl AppRuntime {
     async fn send_control_handoff(&self, peer_id: &str, boundary: ScreenPosition) -> Result<()> {
         self.inner
             .incoming_control_boundaries
+            .lock()
+            .await
+            .remove(peer_id);
+        self.inner
+            .incoming_keyboard_sources
             .lock()
             .await
             .remove(peer_id);
@@ -1398,6 +1425,7 @@ impl AppRuntime {
         source_device_id: String,
         target_device_id: String,
         boundary: ScreenPosition,
+        preserve_keyboard_focus: bool,
     ) -> Result<()> {
         let local_id = self.local_id().await;
         if target_device_id != local_id || source_device_id != peer_id {
@@ -1415,12 +1443,19 @@ impl AppRuntime {
             .lock()
             .await
             .remove(peer_id);
+        if !preserve_keyboard_focus {
+            self.inner
+                .incoming_keyboard_sources
+                .lock()
+                .await
+                .remove(peer_id);
+        }
 
         let current = self.inner.control_state.read().await.clone();
         let controls_mouse =
             matches!(current, ControlState::Remote { ref client_id } if client_id == peer_id);
         let controls_keyboard = self.current_keyboard_target().await.as_deref() == Some(peer_id);
-        if controls_keyboard {
+        if controls_keyboard && !preserve_keyboard_focus {
             self.set_keyboard_focus(None).await;
         }
         if controls_mouse {
@@ -1452,6 +1487,11 @@ impl AppRuntime {
             .await;
         self.inner
             .incoming_control_boundaries
+            .lock()
+            .await
+            .remove(peer_id);
+        self.inner
+            .incoming_keyboard_sources
             .lock()
             .await
             .remove(peer_id);
@@ -1575,12 +1615,17 @@ impl AppRuntime {
             return;
         };
         self.set_keyboard_focus(None).await;
-        self.return_incoming_controllers(boundary, "local_mouse_takeover")
+        self.return_incoming_controllers(boundary, "local_mouse_takeover", true)
             .await;
     }
 
-    async fn return_incoming_controllers(&self, boundary: ScreenPosition, reason: &str) {
-        let peer_ids = {
+    async fn return_incoming_controllers(
+        &self,
+        boundary: ScreenPosition,
+        reason: &str,
+        preserve_keyboard_focus: bool,
+    ) {
+        let peer_ids = if preserve_keyboard_focus {
             self.inner
                 .incoming_control_boundaries
                 .lock()
@@ -1588,18 +1633,27 @@ impl AppRuntime {
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>()
+        } else {
+            self.incoming_controller_ids().await
         };
         for peer_id in peer_ids {
             let envelope = WsEnvelope::ControlReturn {
                 source_device_id: self.local_id().await,
                 target_device_id: peer_id.clone(),
                 boundary,
+                preserve_keyboard_focus,
             };
             if let Err(err) = self.send_to_peer(&peer_id, envelope).await {
                 tracing::debug!(peer = %peer_id, reason, "failed to return incoming controller: {err:#}");
-            } else {
+            }
+            self.inner
+                .incoming_control_boundaries
+                .lock()
+                .await
+                .remove(&peer_id);
+            if !preserve_keyboard_focus {
                 self.inner
-                    .incoming_control_boundaries
+                    .incoming_keyboard_sources
                     .lock()
                     .await
                     .remove(&peer_id);
@@ -1803,12 +1857,29 @@ impl AppRuntime {
         if self.current_remote_client().await.is_some() {
             return Some("local_is_controlling_remote".to_string());
         }
-        if !self
-            .inner
-            .incoming_control_boundaries
-            .lock()
-            .await
-            .contains_key(peer_id)
+        if event.is_keyboard() {
+            let has_keyboard_handoff = self
+                .inner
+                .incoming_keyboard_sources
+                .lock()
+                .await
+                .contains(peer_id)
+                || self
+                    .inner
+                    .incoming_control_boundaries
+                    .lock()
+                    .await
+                    .contains_key(peer_id);
+            if !has_keyboard_handoff {
+                return Some("no_active_control_handoff".to_string());
+            }
+        } else if event.is_mouse()
+            && !self
+                .inner
+                .incoming_control_boundaries
+                .lock()
+                .await
+                .contains_key(peer_id)
         {
             return Some("no_active_control_handoff".to_string());
         }
@@ -2082,16 +2153,21 @@ impl AppRuntime {
             source_device_id: self.local_id().await,
             target_device_id: source_peer_id.to_string(),
             boundary,
+            preserve_keyboard_focus: false,
         };
         if let Err(err) = self.send_to_peer(source_peer_id, envelope).await {
             tracing::debug!(peer = %source_peer_id, "failed to return control: {err:#}");
-        } else {
-            self.inner
-                .incoming_control_boundaries
-                .lock()
-                .await
-                .remove(source_peer_id);
         }
+        self.inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .remove(source_peer_id);
+        self.inner
+            .incoming_keyboard_sources
+            .lock()
+            .await
+            .remove(source_peer_id);
     }
 
     pub async fn upsert_peer(
@@ -2257,6 +2333,22 @@ impl AppRuntime {
                 .write()
                 .await
                 .remove(device_id);
+            self.inner
+                .incoming_control_boundaries
+                .lock()
+                .await
+                .remove(device_id);
+            self.inner
+                .incoming_keyboard_sources
+                .lock()
+                .await
+                .remove(device_id);
+            self.inner
+                .pending_control_handoffs
+                .lock()
+                .await
+                .remove(device_id);
+            self.clear_connecting(device_id).await;
             if self.current_remote_client().await.as_deref() == Some(device_id) {
                 self.set_control_state(ControlState::Local).await;
             }
@@ -2513,7 +2605,7 @@ mod tests {
     use super::*;
     use crate::clipboard::{ClipboardCommand, ClipboardWorkerHandle};
     use crate::config::{AppConfig, AppPaths};
-    use crate::input::InputModifiers;
+    use crate::input::{InputModifiers, MousePosition};
     use std::path::PathBuf;
     use tokio::sync::mpsc;
 
@@ -2594,6 +2686,44 @@ mod tests {
         CapturedInput {
             event: InputEvent::MouseMove { dx: 4, dy: 0 },
             mouse_position: None,
+            modifiers: InputModifiers::default(),
+        }
+    }
+
+    fn captured_mouse_at_boundary(boundary: ScreenPosition) -> CapturedInput {
+        let bounds = crate::input::screen_bounds().unwrap_or(crate::input::ScreenBounds {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        });
+        let right = bounds.x + bounds.width.saturating_sub(1);
+        let bottom = bounds.y + bounds.height.saturating_sub(1);
+        let position = match boundary {
+            ScreenPosition::Left => MousePosition {
+                x: bounds.x,
+                y: bounds.y + bounds.height / 2,
+            },
+            ScreenPosition::Right => MousePosition {
+                x: right,
+                y: bounds.y + bounds.height / 2,
+            },
+            ScreenPosition::Top => MousePosition {
+                x: bounds.x + bounds.width / 2,
+                y: bounds.y,
+            },
+            ScreenPosition::Bottom => MousePosition {
+                x: bounds.x + bounds.width / 2,
+                y: bottom,
+            },
+            ScreenPosition::Center => MousePosition {
+                x: bounds.x + bounds.width / 2,
+                y: bounds.y + bounds.height / 2,
+            },
+        };
+        CapturedInput {
+            event: InputEvent::MouseMove { dx: 4, dy: 0 },
+            mouse_position: Some(position),
             modifiers: InputModifiers::default(),
         }
     }
@@ -2861,6 +2991,7 @@ mod tests {
                     source_device_id,
                     target_device_id,
                     boundary: ScreenPosition::Center,
+                    preserve_keyboard_focus: false,
                 } if source_device_id == LOCAL_ID && target_device_id == PEER_ID => {
                     saw_return = true;
                 }
@@ -2904,6 +3035,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_mouse_takeover_returns_mouse_but_keeps_keyboard_handoff() {
+        let runtime = test_runtime(InputShareMode::Full);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        runtime.register_connection(PEER_ID.to_string(), tx).await;
+        runtime
+            .inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        runtime
+            .inner
+            .incoming_keyboard_sources
+            .lock()
+            .await
+            .insert(PEER_ID.to_string());
+
+        runtime
+            .handle_local_input_captured(captured_mouse_at_boundary(ScreenPosition::Left))
+            .await;
+
+        assert!(!runtime
+            .inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .contains_key(PEER_ID));
+        assert!(runtime
+            .inner
+            .incoming_keyboard_sources
+            .lock()
+            .await
+            .contains(PEER_ID));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WsEnvelope::ControlReturn {
+                source_device_id,
+                target_device_id,
+                preserve_keyboard_focus: true,
+                ..
+            }) if source_device_id == LOCAL_ID && target_device_id == PEER_ID
+        ));
+
+        runtime
+            .handle_received_input(PEER_ID, input_packet(key_down(), 1))
+            .await
+            .ok();
+
+        let debug = runtime.input_debug_snapshot().await;
+        assert_eq!(debug.counters.remote_keyboard_dropped, 0);
+        assert_eq!(debug.counters.remote_keyboard_received, 1);
+    }
+
+    #[tokio::test]
     async fn control_return_clears_keyboard_only_focus() {
         let runtime = test_runtime(InputShareMode::KeyboardOnly);
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -2916,6 +3101,7 @@ mod tests {
                 PEER_ID.to_string(),
                 LOCAL_ID.to_string(),
                 ScreenPosition::Center,
+                false,
             )
             .await
             .unwrap();
@@ -2928,6 +3114,36 @@ mod tests {
             .lock()
             .await
             .contains_key(PEER_ID));
+    }
+
+    #[tokio::test]
+    async fn control_return_can_preserve_keyboard_focus() {
+        let runtime = test_runtime(InputShareMode::Full);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        runtime.register_connection(PEER_ID.to_string(), tx).await;
+        runtime
+            .set_control_state(ControlState::Remote {
+                client_id: PEER_ID.to_string(),
+            })
+            .await;
+        runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
+
+        runtime
+            .handle_control_return(
+                PEER_ID,
+                PEER_ID.to_string(),
+                LOCAL_ID.to_string(),
+                ScreenPosition::Left,
+                true,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(runtime.current_remote_client().await, None);
+        assert_eq!(
+            runtime.current_keyboard_target().await.as_deref(),
+            Some(PEER_ID)
+        );
     }
 }
 

@@ -175,9 +175,16 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
             source_device_id,
             target_device_id,
             boundary,
+            preserve_keyboard_focus,
         } => {
             runtime
-                .handle_control_return(peer_id, source_device_id, target_device_id, boundary)
+                .handle_control_return(
+                    peer_id,
+                    source_device_id,
+                    target_device_id,
+                    boundary,
+                    preserve_keyboard_focus,
+                )
                 .await?;
         }
         WsEnvelope::ControlCancel {

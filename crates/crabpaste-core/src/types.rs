@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareSettings {
@@ -406,6 +406,8 @@ pub enum WsEnvelope {
         source_device_id: String,
         target_device_id: String,
         boundary: ScreenPosition,
+        #[serde(default)]
+        preserve_keyboard_focus: bool,
     },
     ControlCancel {
         source_device_id: String,
