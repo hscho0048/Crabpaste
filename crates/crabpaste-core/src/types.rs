@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareSettings {
@@ -393,6 +393,11 @@ pub enum WsEnvelope {
         packet: SecureInputPacket,
     },
     ControlHandoff {
+        source_device_id: String,
+        target_device_id: String,
+        boundary: ScreenPosition,
+    },
+    ControlHandoffAck {
         source_device_id: String,
         target_device_id: String,
         boundary: ScreenPosition,

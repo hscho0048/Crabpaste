@@ -13,6 +13,14 @@ pub struct ScreenSize {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct ScreenBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct InputModifiers {
     pub ctrl: bool,
     pub alt: bool,
@@ -52,7 +60,7 @@ mod platform;
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{CapturedInput, InputEvent, MousePosition, ScreenSize};
+    use super::{CapturedInput, InputEvent, MousePosition, ScreenBounds, ScreenSize};
     use crate::types::InputPlatformDebug;
     use anyhow::Result;
     use tokio::sync::mpsc::UnboundedSender;
@@ -87,6 +95,15 @@ mod platform {
         None
     }
 
+    pub fn screen_bounds() -> Option<ScreenBounds> {
+        primary_screen_size().map(|size| ScreenBounds {
+            x: 0,
+            y: 0,
+            width: size.width,
+            height: size.height,
+        })
+    }
+
     pub fn current_mouse_position() -> Option<MousePosition> {
         None
     }
@@ -98,8 +115,8 @@ mod platform {
 
 pub use platform::{
     current_mouse_position, debug_snapshot, inject_event, is_default_input_desktop_active,
-    primary_screen_size, set_input_blocking, set_mouse_position, set_remote_control_enabled,
-    start_capture, InputCaptureHandle,
+    primary_screen_size, screen_bounds, set_input_blocking, set_mouse_position,
+    set_remote_control_enabled, start_capture, InputCaptureHandle,
 };
 
 #[cfg(test)]

@@ -162,6 +162,15 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
                 .handle_control_handoff(peer_id, source_device_id, target_device_id, boundary)
                 .await?;
         }
+        WsEnvelope::ControlHandoffAck {
+            source_device_id,
+            target_device_id,
+            boundary,
+        } => {
+            runtime
+                .handle_control_handoff_ack(peer_id, source_device_id, target_device_id, boundary)
+                .await?;
+        }
         WsEnvelope::ControlReturn {
             source_device_id,
             target_device_id,

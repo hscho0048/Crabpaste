@@ -1,4 +1,4 @@
-use super::{CapturedInput, InputModifiers, MousePosition, ScreenSize};
+use super::{CapturedInput, InputModifiers, MousePosition, ScreenBounds, ScreenSize};
 use crate::types::{InputDebugMousePosition, InputEvent, InputPlatformDebug, MouseButton};
 use anyhow::{anyhow, Result};
 use std::ffi::c_void;
@@ -64,6 +64,7 @@ const RAW_KEYBOARD_USAGE: u16 = 0x06;
 const USE_RAW_MOUSE_MOVE: bool = false;
 const USE_RAW_KEYBOARD_CAPTURE: bool = false;
 const BLOCKED_POINTER_EDGE_MARGIN: i32 = 64;
+const SUPPRESSED_MOUSE_MOVE_TOLERANCE_PX: i32 = 2;
 const RI_KEY_BREAK: u16 = 0x0001;
 const RI_KEY_E0: u16 = 0x0002;
 const XBUTTON1_DATA: u32 = 0x0001;
@@ -94,6 +95,7 @@ struct CaptureState {
     input_shield_visible: AtomicBool,
     last_hook_wheel: Mutex<Option<WheelMarker>>,
     last_mouse_position: Mutex<Option<MousePosition>>,
+    suppressed_mouse_move: Mutex<Option<MousePosition>>,
 }
 
 impl CaptureState {
@@ -113,6 +115,7 @@ impl CaptureState {
             input_shield_visible: AtomicBool::new(false),
             last_hook_wheel: Mutex::new(None),
             last_mouse_position: Mutex::new(None),
+            suppressed_mouse_move: Mutex::new(None),
         }
     }
 
@@ -175,10 +178,30 @@ impl CaptureState {
             .or_else(screen_center_position)
         {
             self.set_mouse_reference(Some(position));
+            self.suppress_next_mouse_move_to(position);
             unsafe {
                 let _ = SetCursorPos(position.x, position.y);
             }
         }
+    }
+
+    fn suppress_next_mouse_move_to(&self, position: MousePosition) {
+        if let Ok(mut guard) = self.suppressed_mouse_move.lock() {
+            *guard = Some(position);
+        }
+    }
+
+    fn take_suppressed_mouse_move(&self, position: MousePosition) -> bool {
+        let Ok(mut guard) = self.suppressed_mouse_move.lock() else {
+            return false;
+        };
+        let Some(target) = *guard else {
+            return false;
+        };
+
+        *guard = None;
+        (position.x - target.x).abs() <= SUPPRESSED_MOUSE_MOVE_TOLERANCE_PX
+            && (position.y - target.y).abs() <= SUPPRESSED_MOUSE_MOVE_TOLERANCE_PX
     }
 
     fn set_input_shield_window(&self, hwnd: Option<HWND>) {
@@ -808,6 +831,15 @@ pub fn primary_screen_size() -> Option<ScreenSize> {
     }
 }
 
+pub fn screen_bounds() -> Option<ScreenBounds> {
+    virtual_screen_rect().map(|(x, y, width, height)| ScreenBounds {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 pub fn current_mouse_position() -> Option<MousePosition> {
     let mut point = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut point) } == 0 {
@@ -821,6 +853,9 @@ pub fn current_mouse_position() -> Option<MousePosition> {
 }
 
 pub fn set_mouse_position(position: MousePosition) -> bool {
+    CAPTURE
+        .get_or_init(CaptureState::new)
+        .suppress_next_mouse_move_to(position);
     unsafe { SetCursorPos(position.x, position.y) != 0 }
 }
 
@@ -916,6 +951,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         };
         match wparam as u32 {
             WM_MOUSEMOVE => {
+                if state.take_suppressed_mouse_move(position) {
+                    state.set_mouse_reference(Some(position));
+                    return if should_block_mouse {
+                        1
+                    } else {
+                        CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+                    };
+                }
+
                 if !should_block_mouse || !raw_mouse_available || !USE_RAW_MOUSE_MOVE {
                     let previous = state.mouse_reference().unwrap_or(position);
                     let dx = position.x - previous.x;
