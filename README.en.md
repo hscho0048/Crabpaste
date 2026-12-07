@@ -75,20 +75,20 @@ target\aarch64-pc-windows-msvc\release\crabpaste-tauri.exe
 Windows x64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.0 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.1 -OutDir dist
 ```
 
 Windows ARM64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.0 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.1 -OutDir dist
 ```
 
 Outputs:
 
 ```text
-dist\crabpaste-tauri-0.3.0-x64.msi
-dist\crabpaste-tauri-0.3.0-arm64.msi
+dist\crabpaste-tauri-0.3.1-x64.msi
+dist\crabpaste-tauri-0.3.1-arm64.msi
 ```
 
 ## GitHub Release
@@ -96,8 +96,8 @@ dist\crabpaste-tauri-0.3.0-arm64.msi
 Push a `v*` tag to let GitHub Actions build Windows x64/ARM64 MSI installers and upload them as GitHub Release assets.
 
 ```powershell
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
 ## Development Checks
