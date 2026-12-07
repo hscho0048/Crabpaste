@@ -6,6 +6,7 @@ use crate::http_api;
 use crate::input::{self, CapturedInput};
 use crate::util::now_epoch_s;
 use anyhow::{Context, Result};
+use axum::serve::ListenerExt;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -354,6 +355,14 @@ async fn spawn_http_server(
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let router = http_api::router(runtime);
+    // Mouse moves arrive as ~250 tiny frames/sec; Nagle would batch them and,
+    // against Windows delayed ACK, turn the injected cursor into stalls and
+    // jumps.
+    let listener = listener.tap_io(|stream| {
+        if let Err(err) = stream.set_nodelay(true) {
+            tracing::trace!("failed to set TCP_NODELAY on inbound connection: {err}");
+        }
+    });
     let server_task = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, router)
             .with_graceful_shutdown(async {

@@ -37,6 +37,17 @@ const RETURN_CURSOR_INSET_PX: i32 = 8;
 const INPUT_DEBUG_RECENT_LIMIT: usize = 80;
 const INPUT_RECOVERY_COOLDOWN_MS: u64 = 2_500;
 const CONTROL_HANDOFF_ACK_TIMEOUT_MS: u64 = 1_200;
+/// Upper bound on how often a moving local mouse re-broadcasts the keyboard
+/// destination claim. A destination *change* bypasses it and goes out at once.
+const KEYBOARD_CLAIM_THROTTLE_MS: u64 = 300;
+// Claim intent thresholds. Tune on real hardware: a palm brushing the
+// trackpad or a jittery mouse must not steal the keyboard mid-word.
+/// Accumulated local motion (|dx|+|dy|) needed inside one window to claim.
+const CLAIM_MOTION_THRESHOLD_PX: u32 = 24;
+const CLAIM_MOTION_WINDOW_MS: u64 = 400;
+/// After a local physical key, motion alone does not claim for this long.
+/// Clicks and wheel still claim immediately.
+const CLAIM_TYPING_GUARD_MS: u64 = 500;
 const DISCOVERED_PEER_TTL_SECS: u64 = 180;
 pub(crate) const PEER_MESSAGE_QUEUE_CAPACITY: usize = 512;
 const FILE_DRAG_MIN_DISTANCE_PX: u32 = 8;
@@ -75,6 +86,22 @@ struct InnerState {
     recent_input_packets: Mutex<HashMap<String, u64>>,
     control_state: RwLock<ControlState>,
     keyboard_focus: RwLock<Option<String>>,
+    last_claim_sent_ms: Mutex<u64>,
+    /// Lamport `(epoch, owner_device_id)` of the latest keyboard destination
+    /// decision seen. A claim is applied only if its tuple is >= this one,
+    /// so concurrent claims converge on one destination regardless of
+    /// latency.
+    keyboard_epoch: Mutex<(u64, String)>,
+    /// `(window_start_ms, accumulated_px)` of local motion toward a claim.
+    claim_motion: Mutex<(u64, u32)>,
+    last_local_key_ms: Mutex<u64>,
+    /// Keys the hook swallowed but that were re-injected here because there
+    /// was no remote destination; their KeyUp must land here too.
+    locally_reinjected_keys: Mutex<HashSet<String>>,
+    /// peer_id -> held key/button -> release event, for input injected here
+    /// on that peer's behalf. Lets late releases bypass routing gates and
+    /// lets a disconnect/cancel release whatever the peer left pressed.
+    injected_held_by_peer: Mutex<HashMap<String, HashMap<String, InputEvent>>>,
     input_sequence: Mutex<u64>,
     last_mouse_sent_at_ms: Mutex<u64>,
     pending_mouse_delta: Mutex<(i32, i32)>,
@@ -164,6 +191,12 @@ impl AppRuntime {
                 recent_input_packets: Mutex::new(HashMap::new()),
                 control_state: RwLock::new(ControlState::Local),
                 keyboard_focus: RwLock::new(None),
+                last_claim_sent_ms: Mutex::new(0),
+                keyboard_epoch: Mutex::new((0, String::new())),
+                claim_motion: Mutex::new((0, 0)),
+                last_local_key_ms: Mutex::new(0),
+                locally_reinjected_keys: Mutex::new(HashSet::new()),
+                injected_held_by_peer: Mutex::new(HashMap::new()),
                 input_sequence: Mutex::new(0),
                 last_mouse_sent_at_ms: Mutex::new(0),
                 pending_mouse_delta: Mutex::new((0, 0)),
@@ -692,10 +725,15 @@ impl AppRuntime {
             .await
             .remove(peer_id);
         self.inner.recent_drop_grants.lock().await.remove(peer_id);
+        self.release_injected_inputs_from(peer_id, "peer_disconnected")
+            .await;
         self.clear_connecting(peer_id).await;
         if self.current_remote_client().await.as_deref() == Some(peer_id) {
             self.set_control_state(ControlState::Local).await;
         }
+        // Dropping to "no destination" cannot be announced over a dead
+        // connection; the next local mouse move re-claims unconditionally and
+        // heals the routing on both machines.
         if self.current_keyboard_target().await.as_deref() == Some(peer_id) {
             self.set_keyboard_focus(None).await;
         }
@@ -735,6 +773,7 @@ impl AppRuntime {
         self.broadcast(
             WsEnvelope::Hello {
                 device: self.local_card().await,
+                keyboard_epoch: self.current_keyboard_epoch().await,
             },
             None,
         )

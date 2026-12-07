@@ -173,6 +173,10 @@ impl AppRuntime {
         } else {
             false
         };
+        // Dropping the destination here is local-only: pause/disconnect/
+        // keyboard-off cannot be announced to a peer that may be gone. Both
+        // machines can end up with no destination, which the unconditional
+        // claim on the next local mouse move heals.
         if keyboard_peer.is_some() && (local_settings.pause_all || !can_send_keyboard) {
             if let Some(peer_id) = keyboard_peer.as_deref() {
                 self.release_held_keyboard_inputs(peer_id).await;
@@ -288,7 +292,17 @@ impl AppRuntime {
         }
         self.record_input_debug("remote_injected", Some(source_peer_id), &packet.event, None)
             .await;
-        if packet.event.is_mouse() {
+        self.track_injected_input(source_peer_id, &packet.event)
+            .await;
+        // A release that bypassed the routing gates (no handoff any more)
+        // must not drive drop/boundary logic.
+        let has_handoff = self
+            .inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .contains_key(source_peer_id);
+        if packet.event.is_mouse() && has_handoff {
             if is_left_mouse_up(&packet.event) {
                 self.capture_incoming_file_drop_destination(source_peer_id)
                     .await;
@@ -319,6 +333,12 @@ impl AppRuntime {
         if is_emergency_return(&captured) {
             tracing::info!("emergency hotkey pressed; returning control to local device");
             self.handle_input_interrupted("emergency_hotkey").await;
+            return;
+        }
+
+        if captured.event.is_keyboard() {
+            *self.inner.last_local_key_ms.lock().await = now_epoch_ms();
+            self.route_captured_key(captured).await;
             return;
         }
 
@@ -367,16 +387,19 @@ impl AppRuntime {
         }
 
         let current = self.inner.control_state.read().await.clone();
-        if captured.event.is_keyboard() {
-            if let Some(client_id) = self.current_keyboard_target().await {
-                self.send_captured_input_to_peer(&client_id, captured).await;
-                return;
-            }
-        }
-
         match current {
             ControlState::Local => {
-                if !mouse_enabled(&settings) || !captured.event.is_mouse() {
+                // Our own physical mouse is deliberately moving on our own
+                // screen: this machine is now the active mouse location, so
+                // claim the shared keyboard destination. The claim does not
+                // depend on current routing — many paths (disconnect, pause,
+                // cancel, a lost claim) leave BOTH machines with no
+                // destination, and only "the mouse is here" can heal that.
+                if self.local_mouse_shows_claim_intent(&captured.event).await {
+                    self.claim_keyboard_destination().await;
+                }
+
+                if !mouse_enabled(&settings) {
                     self.record_input_debug(
                         "local_dropped",
                         None,
@@ -390,23 +413,6 @@ impl AppRuntime {
                     return;
                 }
 
-                // Our own physical mouse is moving on our own screen: this
-                // machine is now the active mouse location, so claim the
-                // shared keyboard destination — clear local routing and tell
-                // the peer the destination moved here (non-blocking; the
-                // input hot path must never await a stalled peer queue).
-                if let Some(stale_target) = self.current_keyboard_target().await {
-                    self.set_keyboard_focus(None).await;
-                    let envelope = WsEnvelope::ControlReturn {
-                        source_device_id: self.local_id().await,
-                        target_device_id: stale_target.clone(),
-                        boundary: ScreenPosition::Center,
-                        destination_device_id: self.local_id().await,
-                    };
-                    if !self.try_send_to_peer(&stale_target, envelope).await {
-                        tracing::debug!(peer = %stale_target, "failed to send keyboard destination claim");
-                    }
-                }
                 if let Some(position) = captured.mouse_position {
                     if let Some(direction) = boundary_for_position(position) {
                         if let Some(target_id) = self.target_for_boundary(direction).await {
@@ -429,19 +435,6 @@ impl AppRuntime {
                 }
             }
             ControlState::Remote { client_id } => {
-                if captured.event.is_keyboard() {
-                    // Keyboard focus was not granted to this peer (mouse-only
-                    // takeover). Keys stay local; forwarding them here would
-                    // type on both machines at once.
-                    self.record_input_debug(
-                        "local_dropped",
-                        Some(&client_id),
-                        &captured.event,
-                        Some("keyboard_not_focused".to_string()),
-                    )
-                    .await;
-                    return;
-                }
                 let should_finish_file_drop = is_left_up;
                 self.send_captured_input_to_peer(&client_id, captured).await;
                 if should_finish_file_drop {
@@ -451,11 +444,244 @@ impl AppRuntime {
         }
     }
 
+    /// Broadcasts "the active mouse — and therefore the shared keyboard — is
+    /// on this machine" to every connected trusted peer, and drops any local
+    /// routing to a peer. Peers whose own cursor is currently on this screen
+    /// are skipped: the shared cursor is theirs, so their control stands.
+    ///
+    /// Throttled while the destination is unchanged so a mouse-move burst
+    /// cannot spam the socket; an actual change is sent immediately. Runs on
+    /// the input hot path, so sends are `try_send` only.
+    pub(super) async fn claim_keyboard_destination(&self) {
+        let now = now_epoch_ms();
+        let changed = self.current_keyboard_target().await.is_some();
+        if changed {
+            self.set_keyboard_focus(None).await;
+        }
+        {
+            let mut last_sent = self.inner.last_claim_sent_ms.lock().await;
+            if !changed && now.saturating_sub(*last_sent) < KEYBOARD_CLAIM_THROTTLE_MS {
+                return;
+            }
+            *last_sent = now;
+        }
+
+        let local_id = self.local_id().await;
+        // A new decision gets a new epoch; re-broadcasting an unchanged one
+        // keeps its epoch so it cannot outrank a newer claim elsewhere.
+        let keyboard_epoch = {
+            let mut epoch = self.inner.keyboard_epoch.lock().await;
+            if changed || epoch.1 != local_id {
+                epoch.0 = epoch.0.saturating_add(1);
+                epoch.1 = local_id.clone();
+            }
+            epoch.0
+        };
+        for peer_id in self.claimable_peer_ids().await {
+            let envelope = WsEnvelope::ControlReturn {
+                source_device_id: local_id.clone(),
+                target_device_id: peer_id.clone(),
+                boundary: ScreenPosition::Center,
+                destination_device_id: local_id.clone(),
+                keyboard_epoch,
+            };
+            if !self.try_send_to_peer(&peer_id, envelope).await {
+                tracing::debug!(peer = %peer_id, "failed to send keyboard destination claim");
+            }
+        }
+    }
+
+    async fn claimable_peer_ids(&self) -> Vec<String> {
+        let trusted = self
+            .inner
+            .persisted
+            .read()
+            .await
+            .trusted_peers
+            .iter()
+            .map(|peer| peer.device_id.clone())
+            .collect::<Vec<_>>();
+        let active = self
+            .inner
+            .active_connections
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
+        let incoming = self
+            .inner
+            .incoming_control_boundaries
+            .lock()
+            .await
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
+        trusted
+            .into_iter()
+            .filter(|peer_id| active.contains(peer_id) && !incoming.contains(peer_id))
+            .collect()
+    }
+
+    /// A local mouse event is a claim only when it looks deliberate: a click
+    /// or wheel, or enough motion inside one window — and motion alone never
+    /// claims right after local typing (palm on the trackpad, jitter).
+    pub(super) async fn local_mouse_shows_claim_intent(&self, event: &InputEvent) -> bool {
+        let InputEvent::MouseMove { dx, dy } = event else {
+            return event.is_mouse();
+        };
+        let now = now_epoch_ms();
+        let last_key = *self.inner.last_local_key_ms.lock().await;
+        let typing = now.saturating_sub(last_key) < CLAIM_TYPING_GUARD_MS;
+        let mut motion = self.inner.claim_motion.lock().await;
+        if typing || now.saturating_sub(motion.0) > CLAIM_MOTION_WINDOW_MS {
+            *motion = (now, 0);
+        }
+        if typing {
+            return false;
+        }
+        motion.1 = motion
+            .1
+            .saturating_add(dx.unsigned_abs().saturating_add(dy.unsigned_abs()));
+        motion.1 >= CLAIM_MOTION_THRESHOLD_PX
+    }
+
+    /// Starts a new keyboard destination decision owned by `owner` and
+    /// returns its Lamport epoch.
+    pub(super) async fn bump_keyboard_epoch(&self, owner: &str) -> u64 {
+        let mut epoch = self.inner.keyboard_epoch.lock().await;
+        epoch.0 = epoch.0.saturating_add(1);
+        epoch.1 = owner.to_string();
+        epoch.0
+    }
+
+    pub(crate) async fn current_keyboard_epoch(&self) -> u64 {
+        self.inner.keyboard_epoch.lock().await.0
+    }
+
+    /// Adopts `epoch` only if strictly newer than ours.
+    pub(super) async fn raise_keyboard_epoch(&self, epoch: u64, owner: &str) {
+        let mut current = self.inner.keyboard_epoch.lock().await;
+        if epoch > current.0 {
+            *current = (epoch, owner.to_string());
+        }
+    }
+
+    /// A peer's Hello: catch the clock up (a restarted side is back at 0).
+    /// The owner is cleared rather than guessed, so our next claim bumps
+    /// past every decision the peer knows of.
+    pub(crate) async fn note_peer_keyboard_epoch(&self, epoch: u64) {
+        self.raise_keyboard_epoch(epoch, "").await;
+    }
+
+    /// Folds a received decision into the Lamport clock. Returns true when
+    /// `(epoch, owner)` is not older than the latest decision known here;
+    /// ties on epoch break by device id, so every machine picks the same
+    /// winner. Epoch 0 (legacy peer) is always applied.
+    pub(super) async fn observe_keyboard_epoch(&self, epoch: u64, owner: &str) -> bool {
+        if epoch == 0 {
+            return true;
+        }
+        let mut current = self.inner.keyboard_epoch.lock().await;
+        if (epoch, owner) >= (current.0, current.1.as_str()) {
+            *current = (epoch, owner.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Delivers one captured key exactly once. The hook latched, per key,
+    /// whether it swallowed the key locally (`captured.swallowed`); routing
+    /// can have changed since, so this reconciles the two.
+    async fn route_captured_key(&self, captured: CapturedInput) {
+        if !captured.swallowed {
+            // Already typed here by the OS; forwarding too would double it.
+            self.record_input_debug(
+                "local_dropped",
+                None,
+                &captured.event,
+                Some("typed_locally".to_string()),
+            )
+            .await;
+            return;
+        }
+
+        let destination = self.current_keyboard_target().await;
+        let key = held_input_key(&captured.event).unwrap_or_default();
+        if !matches!(captured.event, InputEvent::KeyDown { .. }) {
+            // A release follows wherever its press went.
+            let pressed_here = self.inner.locally_reinjected_keys.lock().await.remove(&key);
+            if pressed_here {
+                self.inject_locally(&captured.event).await;
+            }
+            let pressed_on_peer = self
+                .inner
+                .held_input_releases
+                .lock()
+                .await
+                .contains_key(&key);
+            match destination {
+                Some(client_id) if pressed_on_peer => {
+                    self.send_captured_input_to_peer(&client_id, captured).await;
+                }
+                _ if !pressed_here => {
+                    // Its press went to a peer that already got the release
+                    // (release_held_keyboard_inputs) when routing moved.
+                    self.record_input_debug(
+                        "local_dropped",
+                        None,
+                        &captured.event,
+                        Some("release_already_sent".to_string()),
+                    )
+                    .await;
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if let Some(client_id) = destination {
+            if self
+                .send_captured_input_to_peer(&client_id, captured.clone())
+                .await
+            {
+                return;
+            }
+        }
+        // Swallowed, but there is no remote destination (any more): type it
+        // here instead of losing it.
+        if self.inject_locally(&captured.event).await {
+            self.inner.locally_reinjected_keys.lock().await.insert(key);
+        }
+    }
+
+    async fn inject_locally(&self, event: &InputEvent) -> bool {
+        match crate::input::inject_event(event) {
+            Ok(()) => {
+                self.record_input_debug("local_reinjected", None, event, None)
+                    .await;
+                true
+            }
+            Err(err) => {
+                self.record_input_debug(
+                    "local_reinject_failed",
+                    None,
+                    event,
+                    Some(err.to_string()),
+                )
+                .await;
+                false
+            }
+        }
+    }
+
+    /// Returns false when the event was not queued for the peer.
     pub(super) async fn send_captured_input_to_peer(
         &self,
         client_id: &str,
         captured: CapturedInput,
-    ) {
+    ) -> bool {
         if !self.has_active_connection(client_id).await {
             self.record_input_debug(
                 "local_dropped",
@@ -465,7 +691,7 @@ impl AppRuntime {
             )
             .await;
             self.clear_input_target(client_id).await;
-            return;
+            return false;
         }
 
         if !self
@@ -480,7 +706,7 @@ impl AppRuntime {
             )
             .await;
             self.refresh_input_blocking().await;
-            return;
+            return false;
         }
 
         if captured.event.is_mouse() && !matches!(captured.event, InputEvent::MouseMove { .. }) {
@@ -488,31 +714,44 @@ impl AppRuntime {
         }
 
         let Some(event) = self.prepare_input_event(client_id, captured.event).await else {
-            return;
+            // Mouse motion coalesced into the pending delta.
+            return true;
         };
 
-        self.send_input_event_to_peer(client_id, event).await;
+        self.send_input_event_to_peer(client_id, event).await
     }
 
     /// Queues an input event without awaiting peer backpressure: the local
     /// input pipeline must never stall behind a slow connection. On a full
     /// queue, mouse movement is folded back into the pending delta and
     /// coalesced later, while key/button events fail fast and release the
-    /// target so no held state drifts.
-    pub(super) async fn send_input_event_to_peer(&self, client_id: &str, event: InputEvent) {
+    /// target so no held state drifts. Returns false when the event was not
+    /// queued (coalesced mouse motion counts as queued).
+    pub(super) async fn send_input_event_to_peer(
+        &self,
+        client_id: &str,
+        event: InputEvent,
+    ) -> bool {
+        // The sequence lock is held from numbering until the packet is in the
+        // queue: the receiver drops anything not above its high-water mark,
+        // so concurrent senders (bridge, mouse flush, releases) must enqueue
+        // in sequence order.
+        let mut sequence = self.inner.input_sequence.lock().await;
+        *sequence = sequence.saturating_add(1);
         let packet = InputPacket {
             source_device_id: self.local_id().await,
             target_device_id: client_id.to_string(),
             event: event.clone(),
-            sequence: self.next_input_sequence().await,
+            sequence: *sequence,
             timestamp: now_epoch_s(),
         };
         let envelope = match self.encrypt_input_packet(client_id, &packet).await {
             Ok(packet) => WsEnvelope::SecureInput { packet },
             Err(err) => {
+                drop(sequence);
                 tracing::warn!(peer = %client_id, "failed to encrypt input packet: {err:#}");
                 self.clear_input_target(client_id).await;
-                return;
+                return false;
             }
         };
 
@@ -524,6 +763,7 @@ impl AppRuntime {
             .get(client_id)
             .cloned();
         let Some(sender) = sender else {
+            drop(sequence);
             self.record_input_debug(
                 "local_send_failed",
                 Some(client_id),
@@ -532,14 +772,19 @@ impl AppRuntime {
             )
             .await;
             self.clear_input_target(client_id).await;
-            return;
+            return false;
         };
 
-        match sender.try_send(envelope) {
+        let sent = sender.try_send(envelope);
+        // Released before any path below re-enters the send path
+        // (clear_input_target -> release_held_*), which takes this lock.
+        drop(sequence);
+        match sent {
             Ok(()) => {
                 self.record_input_debug("local_sent", Some(client_id), &event, None)
                     .await;
                 self.track_held_input(&event).await;
+                true
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
                 if let InputEvent::MouseMove { dx, dy } = event {
@@ -554,6 +799,7 @@ impl AppRuntime {
                         Some("peer_queue_full_coalesced".to_string()),
                     )
                     .await;
+                    true
                 } else {
                     self.record_input_debug(
                         "local_send_failed",
@@ -563,7 +809,12 @@ impl AppRuntime {
                     )
                     .await;
                     tracing::warn!(peer = %client_id, "peer message queue is full; returning control to local");
+                    // Held key/button state would drift if we kept routing to
+                    // a stalled queue, so routing goes local. The peer cannot
+                    // be told (its queue is the thing that is full); its next
+                    // mouse move re-claims the destination and heals this.
                     self.clear_input_target(client_id).await;
+                    false
                 }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -576,6 +827,7 @@ impl AppRuntime {
                 .await;
                 tracing::warn!(peer = %client_id, "failed to send input packet: connection closed");
                 self.clear_input_target(client_id).await;
+                false
             }
         }
     }
@@ -651,6 +903,13 @@ impl AppRuntime {
         if event.is_mouse() && !mouse_enabled(settings) {
             return Some("mouse_receive_disabled".to_string());
         }
+        // Releasing something this peer pressed here always goes through:
+        // routing may have moved on (cursor returned, destination changed)
+        // between its press and its release, and dropping it would leave the
+        // key or button stuck down on this machine.
+        if self.releases_injected_input(peer_id, event).await {
+            return None;
+        }
         // While we drive a remote cursor the shared cursor is not here, so no
         // remote input may be injected (this also blocks double typing).
         if self.current_remote_client().await.is_some() {
@@ -677,6 +936,63 @@ impl AppRuntime {
             return Some("no_active_control_handoff".to_string());
         }
         None
+    }
+
+    async fn releases_injected_input(&self, peer_id: &str, event: &InputEvent) -> bool {
+        if release_event_for(event).is_some() {
+            return false;
+        }
+        let Some(key) = held_input_key(event) else {
+            return false;
+        };
+        self.inner
+            .injected_held_by_peer
+            .lock()
+            .await
+            .get(peer_id)
+            .is_some_and(|held| held.contains_key(&key))
+    }
+
+    async fn track_injected_input(&self, peer_id: &str, event: &InputEvent) {
+        let Some(key) = held_input_key(event) else {
+            return;
+        };
+        let mut all = self.inner.injected_held_by_peer.lock().await;
+        match release_event_for(event) {
+            Some(release) => {
+                all.entry(peer_id.to_string())
+                    .or_default()
+                    .insert(key, release);
+            }
+            None => {
+                if let Some(held) = all.get_mut(peer_id) {
+                    held.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Releases, on this machine, every key/button the peer pressed here and
+    /// never released (disconnect, cancel).
+    pub(super) async fn release_injected_inputs_from(&self, peer_id: &str, reason: &str) {
+        let held = self
+            .inner
+            .injected_held_by_peer
+            .lock()
+            .await
+            .remove(peer_id);
+        for release in held.into_iter().flat_map(HashMap::into_values) {
+            if let Err(err) = crate::input::inject_event(&release) {
+                tracing::debug!(peer = %peer_id, "failed to release injected input: {err:#}");
+            }
+            self.record_input_debug(
+                "remote_released",
+                Some(peer_id),
+                &release,
+                Some(reason.to_string()),
+            )
+            .await;
+        }
     }
 
     pub(super) async fn prepare_input_event(
@@ -750,7 +1066,8 @@ impl AppRuntime {
             return;
         };
         *self.inner.last_mouse_sent_at_ms.lock().await = now_epoch_ms();
-        self.send_input_event_to_peer(client_id, InputEvent::MouseMove { dx, dy })
+        let _ = self
+            .send_input_event_to_peer(client_id, InputEvent::MouseMove { dx, dy })
             .await;
     }
 
@@ -798,11 +1115,15 @@ impl AppRuntime {
         };
 
         for event in releases {
+            // Same rule as send_input_event_to_peer: number and enqueue under
+            // one lock so queue order matches sequence order.
+            let mut sequence = self.inner.input_sequence.lock().await;
+            *sequence = sequence.saturating_add(1);
             let packet = InputPacket {
                 source_device_id: self.local_id().await,
                 target_device_id: peer_id.to_string(),
                 event,
-                sequence: self.next_input_sequence().await,
+                sequence: *sequence,
                 timestamp: now_epoch_s(),
             };
             let envelope = match self.encrypt_input_packet(peer_id, &packet).await {
@@ -819,12 +1140,6 @@ impl AppRuntime {
                 tracing::debug!(peer = %peer_id, "failed to queue input release");
             }
         }
-    }
-
-    pub(super) async fn next_input_sequence(&self) -> u64 {
-        let mut guard = self.inner.input_sequence.lock().await;
-        *guard = guard.saturating_add(1);
-        *guard
     }
 
     pub(super) async fn encrypt_input_packet(

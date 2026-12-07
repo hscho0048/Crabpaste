@@ -55,12 +55,37 @@ impl AppRuntime {
         self.return_incoming_controllers(ScreenPosition::Center, "outgoing_control_target", false)
             .await;
 
+        // The ack round trip happens before local routing flips. Keys pressed
+        // during it would otherwise type here (the hook does not block yet)
+        // AND be forwarded to the peer once the handoff lands. Block the local
+        // keyboard optimistically: the hook latches those keys as swallowed
+        // and the bridge (busy awaiting this ack) routes them afterwards —
+        // to the peer on success, re-injected locally on failure.
+        let optimistic_keyboard_block =
+            keyboard_enabled(&local_settings) && mouse_enabled(&local_settings);
+        if optimistic_keyboard_block {
+            crate::input::set_input_blocking(true, self.current_remote_client().await.is_some());
+            self.record_input_system_debug(
+                "handoff_keyboard_block",
+                format!("blocking local keyboard while {device_id} acknowledges the handoff"),
+            )
+            .await;
+        }
+
         if let Err(err) = self
             .send_control_handoff(device_id, boundary.unwrap_or(ScreenPosition::Center))
             .await
         {
             tracing::debug!(peer = %device_id, "control handoff failed before local state activation");
             self.clear_input_target(device_id).await;
+            if optimistic_keyboard_block {
+                self.refresh_input_blocking().await;
+                self.record_input_system_debug(
+                    "handoff_keyboard_block_rollback",
+                    format!("handoff to {device_id} failed; local keyboard blocking restored"),
+                )
+                .await;
+            }
             return Err(err);
         }
 
@@ -233,6 +258,7 @@ impl AppRuntime {
         target_device_id: String,
         boundary: ScreenPosition,
         destination_device_id: String,
+        keyboard_epoch: u64,
     ) -> Result<()> {
         let local_id = self.local_id().await;
         if target_device_id != local_id || source_device_id != peer_id {
@@ -257,11 +283,27 @@ impl AppRuntime {
         // destination == us (or empty, from legacy peers): the cursor came
         // home to this machine, so local keyboard routing to the peer ends.
         if destination_device_id == peer_id {
-            if keyboard_enabled(&self.share_settings().await) {
+            // Lamport arbitration: a claim older than the latest decision we
+            // know of (including our own claim) loses, so two machines that
+            // claim at once converge on one destination whatever the latency.
+            if !self.observe_keyboard_epoch(keyboard_epoch, peer_id).await {
+                self.record_input_system_debug(
+                    "keyboard_claim_rejected",
+                    format!("stale claim from {peer_id}; keyboard_epoch={keyboard_epoch}"),
+                )
+                .await;
+            } else if keyboard_enabled(&self.share_settings().await) {
                 self.set_keyboard_focus(Some(peer_id.to_string())).await;
             }
-        } else if self.current_keyboard_target().await.as_deref() == Some(peer_id) {
-            self.set_keyboard_focus(None).await;
+        } else {
+            // "Destination is you" (cursor came home, or a local-safe reset)
+            // applies unconditionally; only a strictly newer epoch is folded
+            // in. An equal one must not mint an owner (the sender did not
+            // bump), or the two clocks would disagree on the same number.
+            self.raise_keyboard_epoch(keyboard_epoch, &local_id).await;
+            if self.current_keyboard_target().await.as_deref() == Some(peer_id) {
+                self.set_keyboard_focus(None).await;
+            }
         }
         let current = self.inner.control_state.read().await.clone();
         if matches!(current, ControlState::Remote { ref client_id } if client_id == peer_id) {
@@ -297,6 +339,8 @@ impl AppRuntime {
             .await
             .remove(peer_id);
         self.inner.recent_drop_grants.lock().await.remove(peer_id);
+        self.release_injected_inputs_from(peer_id, "peer_control_cancel")
+            .await;
         self.start_input_recovery_cooldown("peer_control_cancel")
             .await;
 
@@ -336,7 +380,9 @@ impl AppRuntime {
         };
         // This machine's own mouse is now the active cursor: the shared
         // keyboard destination is here, so the peers must route their
-        // keyboards to us (destination_stays_local).
+        // keyboards to us (destination_stays_local). This IS the claim, so
+        // let the throttle skip a duplicate right after.
+        *self.inner.last_claim_sent_ms.lock().await = now_epoch_ms();
         self.set_keyboard_focus(None).await;
         self.return_incoming_controllers(boundary, "local_mouse_takeover", true)
             .await;
@@ -353,6 +399,11 @@ impl AppRuntime {
         destination_stays_local: bool,
     ) {
         let local_id = self.local_id().await;
+        let keyboard_epoch = if destination_stays_local {
+            self.bump_keyboard_epoch(&local_id).await
+        } else {
+            self.current_keyboard_epoch().await
+        };
         for peer_id in self.incoming_controller_ids().await {
             let destination_device_id = if destination_stays_local {
                 local_id.clone()
@@ -364,6 +415,7 @@ impl AppRuntime {
                 target_device_id: peer_id.clone(),
                 boundary,
                 destination_device_id,
+                keyboard_epoch,
             };
             // Runs inside the local input hot path (boundary takeover);
             // never await a stalled peer queue here.
@@ -482,6 +534,7 @@ impl AppRuntime {
             target_device_id: source_peer_id.to_string(),
             boundary,
             destination_device_id: source_peer_id.to_string(),
+            keyboard_epoch: self.bump_keyboard_epoch(source_peer_id).await,
         };
         if let Err(err) = self.send_to_peer(source_peer_id, envelope).await {
             tracing::debug!(peer = %source_peer_id, "failed to return control: {err:#}");

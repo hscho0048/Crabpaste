@@ -70,6 +70,11 @@ const RI_KEY_E0: u16 = 0x0002;
 const XBUTTON1_DATA: u32 = 0x0001;
 const XBUTTON2_DATA: u32 = 0x0002;
 const WHEEL_DEDUP_WINDOW_MS: u32 = 80;
+/// `dwExtraInfo` stamped on every SendInput Crabpaste makes. Those events
+/// were already routed, so the hooks let them through even while blocking.
+const CRABPASTE_INJECTION_TAG: usize = 0x4352_4142;
+const SCAN_RSHIFT: u16 = 0x36;
+const SCAN_RWIN: u16 = 0x5C;
 
 static CAPTURE: OnceLock<CaptureState> = OnceLock::new();
 
@@ -96,6 +101,11 @@ struct CaptureState {
     last_hook_wheel: Mutex<Option<WheelMarker>>,
     last_mouse_position: Mutex<Option<MousePosition>>,
     suppressed_mouse_move: Mutex<Option<MousePosition>>,
+    /// Per virtual key: the block decision taken at its KeyDown while it is
+    /// held. Cleared when remote control is switched off (desktop switch,
+    /// recovery), where the hook may have missed KeyUps; peers already got
+    /// their releases from `release_held_*` on that path.
+    key_latch: Mutex<[Option<bool>; 256]>,
 }
 
 impl CaptureState {
@@ -116,6 +126,7 @@ impl CaptureState {
             last_hook_wheel: Mutex::new(None),
             last_mouse_position: Mutex::new(None),
             suppressed_mouse_move: Mutex::new(None),
+            key_latch: Mutex::new([None; 256]),
         }
     }
 
@@ -129,13 +140,38 @@ impl CaptureState {
     }
 
     fn send(&self, event: InputEvent, mouse_position: Option<MousePosition>) {
+        let swallowed = if event.is_keyboard() {
+            self.should_block_keyboard()
+        } else {
+            self.should_block_mouse()
+        };
+        self.send_with(event, mouse_position, swallowed);
+    }
+
+    fn send_with(&self, event: InputEvent, mouse_position: Option<MousePosition>, swallowed: bool) {
         if let Some(tx) = self.tx.lock().ok().and_then(|guard| guard.clone()) {
             let _ = tx.send(CapturedInput {
                 event,
                 mouse_position,
                 modifiers: self.modifiers(),
+                swallowed,
             });
         }
+    }
+
+    /// Decides once per key press whether the local OS sees it: KeyDown
+    /// latches the current blocking flag, repeats reuse it, KeyUp reuses and
+    /// clears it. A KeyUp with no latch (press not seen by the hook, so the
+    /// OS saw it) always passes, or that key would stay down locally.
+    fn latch_key(&self, vk: u32, is_down: bool) -> bool {
+        let block = self.should_block_keyboard() && is_down;
+        let Ok(mut latch) = self.key_latch.lock() else {
+            return block;
+        };
+        let slot = &mut latch[(vk & 0xFF) as usize];
+        let decision = slot.unwrap_or(block);
+        *slot = is_down.then_some(decision);
+        decision
     }
 
     fn should_block_keyboard(&self) -> bool {
@@ -728,6 +764,11 @@ fn send_shield_wheel(state: &CaptureState, delta_x: i32, delta_y: i32) {
 }
 
 pub fn set_remote_control_enabled(enabled: bool) {
+    if !enabled {
+        if let Ok(mut latch) = CAPTURE.get_or_init(CaptureState::new).key_latch.lock() {
+            *latch = [None; 256];
+        }
+    }
     set_input_blocking(enabled, enabled);
 }
 
@@ -895,13 +936,18 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
     let info = &*(lparam as *const KBDLLHOOKSTRUCT);
     let state = CAPTURE.get_or_init(CaptureState::new);
+    let injected = info.flags & LLKHF_INJECTED != 0;
+    if injected && info.dwExtraInfo == CRABPASTE_INJECTION_TAG {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
 
-    if info.flags & LLKHF_INJECTED == 0 {
+    if !injected {
         let is_down = wparam as u32 == WM_KEYDOWN || wparam as u32 == WM_SYSKEYDOWN;
         let is_up = wparam as u32 == WM_KEYUP || wparam as u32 == WM_SYSKEYUP;
 
         if is_down || is_up {
             update_modifier_state(state, info.vkCode, is_down);
+            let swallow = state.latch_key(info.vkCode, is_down);
             let key =
                 key_name_from_vk(info.vkCode).unwrap_or_else(|| format!("VK{:02X}", info.vkCode));
             let scan_code = if info.scanCode == 0 {
@@ -923,7 +969,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     extended,
                 }
             };
-            state.send(event, None);
+            state.send_with(event, None, swallow);
+            return if swallow {
+                1
+            } else {
+                CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+            };
         }
     }
 
@@ -941,6 +992,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
     let info = &*(lparam as *const MSLLHOOKSTRUCT);
     let state = CAPTURE.get_or_init(CaptureState::new);
+    if info.flags & LLMHF_INJECTED != 0 && info.dwExtraInfo == CRABPASTE_INJECTION_TAG {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
     let should_block_mouse = state.should_block_mouse();
     let raw_mouse_available = state.raw_mouse_available();
 
@@ -1070,11 +1124,13 @@ fn update_modifier_state(state: &CaptureState, vk: u32, is_down: bool) {
 
 fn send_key(key: &str, scan_code: Option<u16>, extended: bool, key_up: bool) -> Result<()> {
     let mut flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
-    if let Some(vk) = vk_from_key_name(key) {
+    if let Some(vk) = sided_vk(key, scan_code, extended) {
         if extended {
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
-        return send_keyboard_input(vk, 0, flags);
+        // The original scan code rides along so apps reading it (games, IME)
+        // see the same physical key.
+        return send_keyboard_input(vk, scan_code.unwrap_or(0), flags);
     }
 
     if let Some(scan_code) = scan_code {
@@ -1101,6 +1157,21 @@ fn send_key(key: &str, scan_code: Option<u16>, extended: bool, key_up: bool) -> 
     Err(anyhow!("unsupported key: {key}"))
 }
 
+/// Key names do not carry the side; restore it from the scan code / E0 flag
+/// so right Shift/Ctrl/Alt/Win (right Alt = Han/Eng on some layouts) stay
+/// right-hand keys on the receiver.
+fn sided_vk(key: &str, scan_code: Option<u16>, extended: bool) -> Option<u16> {
+    match key {
+        "Shift" if scan_code == Some(SCAN_RSHIFT) => Some(VK_RSHIFT_CODE),
+        "Control" if extended => Some(VK_RCONTROL_CODE),
+        "Control" => Some(VK_LCONTROL_CODE),
+        "Alt" if extended => Some(VK_RMENU_CODE),
+        "Alt" => Some(VK_LMENU),
+        "Meta" if scan_code == Some(SCAN_RWIN) => Some(VK_RWIN_CODE),
+        _ => vk_from_key_name(key),
+    }
+}
+
 fn send_keyboard_input(vk: u16, scan_code: u16, flags: u32) -> Result<()> {
     let mut input = INPUT {
         r#type: INPUT_KEYBOARD,
@@ -1110,7 +1181,7 @@ fn send_keyboard_input(vk: u16, scan_code: u16, flags: u32) -> Result<()> {
                 wScan: scan_code,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: CRABPASTE_INJECTION_TAG,
             },
         },
     };
@@ -1135,7 +1206,7 @@ fn send_mouse(dx: i32, dy: i32, mouse_data: i32, flags: u32) -> Result<()> {
                 mouseData: mouse_data as u32,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: CRABPASTE_INJECTION_TAG,
             },
         },
     };

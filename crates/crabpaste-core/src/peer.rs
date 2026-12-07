@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 use axum::extract::ws::{Message as AxumMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage, WebSocketStream};
+use tokio_tungstenite::{
+    connect_async, tungstenite::Message as ClientMessage, MaybeTlsStream, WebSocketStream,
+};
 
 pub async fn connect_outbound(runtime: AppRuntime, plan: OutboundPlan) -> Result<()> {
     let local_id = runtime.local_id().await;
@@ -20,6 +22,15 @@ pub async fn connect_outbound(runtime: AppRuntime, plan: OutboundPlan) -> Result
     let (socket, _) = connect_async(&url)
         .await
         .with_context(|| format!("outbound websocket connect failed: {url}"))?;
+
+    // Same reason as the server side: Nagle batching the tiny mouse-move
+    // frames is what makes the remote cursor stutter. Never fail a working
+    // connection over this.
+    if let MaybeTlsStream::Plain(stream) = socket.get_ref() {
+        if let Err(err) = stream.set_nodelay(true) {
+            tracing::trace!("failed to set TCP_NODELAY on outbound connection: {err}");
+        }
+    }
 
     run_client_socket(runtime, plan.peer_id, socket).await
 }
@@ -139,7 +150,11 @@ where
 async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Result<()> {
     let envelope: WsEnvelope = serde_json::from_str(text).context("invalid websocket envelope")?;
     match envelope {
-        WsEnvelope::Hello { device } => {
+        WsEnvelope::Hello {
+            device,
+            keyboard_epoch,
+        } => {
+            runtime.note_peer_keyboard_epoch(keyboard_epoch).await;
             runtime.note_peer_hello(device).await?;
         }
         WsEnvelope::Clipboard { message } => {
@@ -189,6 +204,7 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
             target_device_id,
             boundary,
             destination_device_id,
+            keyboard_epoch,
         } => {
             runtime
                 .handle_control_return(
@@ -197,6 +213,7 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
                     target_device_id,
                     boundary,
                     destination_device_id,
+                    keyboard_epoch,
                 )
                 .await?;
         }
@@ -230,6 +247,7 @@ async fn open_peer_session(runtime: &AppRuntime, peer_id: &str) -> mpsc::Receive
     let _ = tx
         .send(WsEnvelope::Hello {
             device: runtime.local_card().await,
+            keyboard_epoch: runtime.current_keyboard_epoch().await,
         })
         .await;
 

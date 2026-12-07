@@ -33,6 +33,10 @@ pub struct CapturedInput {
     pub event: InputEvent,
     pub mouse_position: Option<MousePosition>,
     pub modifiers: InputModifiers,
+    /// The hook kept this event from reaching the local OS. For keys it is
+    /// latched at KeyDown and reused for repeats and the KeyUp, so a press
+    /// and its release are always decided the same way.
+    pub swallowed: bool,
 }
 
 pub fn keyboard_enabled(settings: &ShareSettings) -> bool {

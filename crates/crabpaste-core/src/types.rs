@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareSettings {
@@ -414,6 +414,10 @@ pub struct SecureInputPacket {
 pub enum WsEnvelope {
     Hello {
         device: DeviceCard,
+        /// Sender's keyboard destination Lamport epoch, so a restarted peer
+        /// (back at 0) catches up before its first claim.
+        #[serde(default)]
+        keyboard_epoch: u64,
     },
     Clipboard {
         message: ClipboardMessage,
@@ -452,6 +456,12 @@ pub enum WsEnvelope {
         /// home to you"). Empty (legacy peers) is treated as the receiver.
         #[serde(default)]
         destination_device_id: String,
+        /// Lamport epoch of the keyboard destination decision this message
+        /// carries. A claim (destination == sender) is applied only if
+        /// `(keyboard_epoch, sender)` is >= the receiver's latest, so
+        /// concurrent claims converge. 0 (legacy peers) is always applied.
+        #[serde(default)]
+        keyboard_epoch: u64,
     },
     ControlCancel {
         source_device_id: String,

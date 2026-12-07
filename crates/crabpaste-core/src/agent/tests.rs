@@ -85,6 +85,29 @@ fn captured_mouse_move() -> CapturedInput {
         event: InputEvent::MouseMove { dx: 4, dy: 0 },
         mouse_position: None,
         modifiers: InputModifiers::default(),
+        swallowed: false,
+    }
+}
+
+/// A deliberate local mouse sweep: enough motion to count as a claim.
+fn captured_mouse_sweep() -> CapturedInput {
+    CapturedInput {
+        event: InputEvent::MouseMove {
+            dx: CLAIM_MOTION_THRESHOLD_PX as i32,
+            dy: 0,
+        },
+        mouse_position: None,
+        modifiers: InputModifiers::default(),
+        swallowed: false,
+    }
+}
+
+fn captured_key(event: InputEvent, swallowed: bool) -> CapturedInput {
+    CapturedInput {
+        event,
+        mouse_position: None,
+        modifiers: InputModifiers::default(),
+        swallowed,
     }
 }
 
@@ -123,6 +146,7 @@ fn captured_mouse_at_boundary(boundary: ScreenPosition) -> CapturedInput {
         event: InputEvent::MouseMove { dx: 4, dy: 0 },
         mouse_position: Some(position),
         modifiers: InputModifiers::default(),
+        swallowed: false,
     }
 }
 
@@ -149,9 +173,19 @@ fn file_transfer_start() -> FileTransferStart {
     }
 }
 
+// F24: tests run on a real Windows desktop where injection really happens,
+// so use a key nothing reacts to.
 fn key_down() -> InputEvent {
     InputEvent::KeyDown {
-        key: "A".to_string(),
+        key: "VK87".to_string(),
+        scan_code: None,
+        extended: false,
+    }
+}
+
+fn key_up() -> InputEvent {
+    InputEvent::KeyUp {
+        key: "VK87".to_string(),
         scan_code: None,
         extended: false,
     }
@@ -948,6 +982,7 @@ async fn return_local_sends_cancel_and_clears_incoming_controller() {
                 target_device_id,
                 boundary: ScreenPosition::Center,
                 destination_device_id,
+                ..
             } if source_device_id == LOCAL_ID
                 && target_device_id == PEER_ID
                 // Manual return is local-safe: the receiver becomes its own
@@ -1056,6 +1091,7 @@ async fn control_return_clears_keyboard_only_focus() {
             LOCAL_ID.to_string(),
             ScreenPosition::Center,
             LOCAL_ID.to_string(),
+            now_epoch_ms(),
         )
         .await
         .unwrap();
@@ -1092,6 +1128,7 @@ async fn control_return_with_destination_receiver_clears_keyboard_target() {
             LOCAL_ID.to_string(),
             ScreenPosition::Left,
             LOCAL_ID.to_string(),
+            now_epoch_ms(),
         )
         .await
         .unwrap();
@@ -1122,6 +1159,7 @@ async fn control_return_with_destination_sender_keeps_keyboard_on_peer() {
             LOCAL_ID.to_string(),
             ScreenPosition::Left,
             PEER_ID.to_string(),
+            now_epoch_ms(),
         )
         .await
         .unwrap();
@@ -1182,7 +1220,7 @@ async fn local_mouse_claims_keyboard_destination() {
     runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
 
     runtime
-        .handle_local_input_captured(captured_mouse_move())
+        .handle_local_input_captured(captured_mouse_sweep())
         .await;
 
     assert_eq!(runtime.current_keyboard_target().await, None);
@@ -1260,11 +1298,7 @@ async fn incoming_mouse_does_not_reroute_local_keyboard() {
         .await
         .ok();
     runtime
-        .handle_local_input_captured(CapturedInput {
-            event: key_down(),
-            mouse_position: None,
-            modifiers: InputModifiers::default(),
-        })
+        .handle_local_input_captured(captured_key(key_down(), false))
         .await;
 
     assert_eq!(runtime.current_keyboard_target().await, None);
@@ -1376,11 +1410,7 @@ async fn keyboard_not_forwarded_to_mouse_only_target() {
         .await;
 
     runtime
-        .handle_local_input_captured(CapturedInput {
-            event: key_down(),
-            mouse_position: None,
-            modifiers: InputModifiers::default(),
-        })
+        .handle_local_input_captured(captured_key(key_down(), false))
         .await;
 
     assert!(rx.try_recv().is_err());
@@ -1544,11 +1574,7 @@ async fn full_peer_queue_key_event_fails_fast_and_clears_target() {
 
     tokio::time::timeout(
         Duration::from_millis(500),
-        runtime.handle_local_input_captured(CapturedInput {
-            event: key_down(),
-            mouse_position: None,
-            modifiers: InputModifiers::default(),
-        }),
+        runtime.handle_local_input_captured(captured_key(key_down(), true)),
     )
     .await
     .expect("key handling must not block on a full peer queue");
@@ -1557,6 +1583,16 @@ async fn full_peer_queue_key_event_fails_fast_and_clears_target() {
     assert_eq!(runtime.current_remote_client().await, None);
     let debug = runtime.input_debug_snapshot().await;
     assert_eq!(debug.counters.local_send_failed, 1);
+    // The undeliverable press typed here instead; its release follows it.
+    runtime
+        .handle_local_input_captured(captured_key(key_up(), true))
+        .await;
+    assert!(runtime
+        .inner
+        .locally_reinjected_keys
+        .lock()
+        .await
+        .is_empty());
 }
 
 #[test]
@@ -1605,4 +1641,394 @@ fn incoming_mouse_return_ignores_inward_motion_near_entry_edge() {
         ),
         None
     );
+}
+
+#[tokio::test]
+async fn severed_destination_is_healed_by_local_mouse_move() {
+    // Both machines can end up with NO destination at all (disconnect, pause,
+    // cancel, a lost claim). The claim must therefore be unconditional: with
+    // no stale focus to clear, moving this machine's own mouse still tells the
+    // peer where the shared keyboard belongs.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+    assert_eq!(runtime.current_keyboard_target().await, None);
+
+    runtime
+        .handle_local_input_captured(captured_mouse_sweep())
+        .await;
+
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(WsEnvelope::ControlReturn {
+            target_device_id,
+            destination_device_id,
+            keyboard_epoch,
+            ..
+        }) if target_device_id == PEER_ID
+            && destination_device_id == LOCAL_ID
+            && keyboard_epoch > 0
+    ));
+
+    // A mouse-move burst must not spam the socket while nothing changes.
+    runtime
+        .handle_local_input_captured(captured_mouse_sweep())
+        .await;
+    assert!(rx.try_recv().is_err());
+}
+
+async fn peer_claim(runtime: &AppRuntime, keyboard_epoch: u64) {
+    runtime
+        .handle_control_return(
+            PEER_ID,
+            PEER_ID.to_string(),
+            LOCAL_ID.to_string(),
+            ScreenPosition::Center,
+            PEER_ID.to_string(),
+            keyboard_epoch,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_claims_converge_on_one_destination() {
+    // Both machines claim at once with the same Lamport epoch. Whatever the
+    // latency, exactly one side must accept the other's claim.
+    let local = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    local.register_connection(PEER_ID.to_string(), tx).await;
+    local
+        .handle_local_input_captured(captured_mouse_sweep())
+        .await;
+    let Ok(WsEnvelope::ControlReturn {
+        keyboard_epoch: local_epoch,
+        ..
+    }) = rx.try_recv()
+    else {
+        panic!("local claim must be sent");
+    };
+
+    // The peer's concurrent claim carries the same epoch; ties break by
+    // device id ("peer-device" > "local-device"), so it wins here...
+    peer_claim(&local, local_epoch).await;
+    assert_eq!(
+        local.current_keyboard_target().await.as_deref(),
+        Some(PEER_ID)
+    );
+
+    // ...and the peer, holding its own (epoch, "peer-device"), rejects ours.
+    let peer_side = test_runtime(InputShareMode::Full);
+    *peer_side.inner.keyboard_epoch.lock().await = (local_epoch, PEER_ID.to_string());
+    assert!(
+        !peer_side
+            .observe_keyboard_epoch(local_epoch, LOCAL_ID)
+            .await
+    );
+
+    // An older claim never overrides a newer decision.
+    local.set_keyboard_focus(None).await;
+    local.bump_keyboard_epoch(LOCAL_ID).await;
+    peer_claim(&local, local_epoch).await;
+    assert_eq!(local.current_keyboard_target().await, None);
+}
+
+#[tokio::test]
+async fn restarted_side_claim_wins_after_hello() {
+    // A restarted process is back at epoch 0 while the peer remembers 57.
+    // The peer's Hello catches the clock up so the first claim is accepted.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+    runtime.note_peer_keyboard_epoch(57).await;
+
+    runtime
+        .handle_local_input_captured(captured_mouse_sweep())
+        .await;
+
+    let Ok(WsEnvelope::ControlReturn { keyboard_epoch, .. }) = rx.try_recv() else {
+        panic!("claim must be sent");
+    };
+    let peer_side = test_runtime(InputShareMode::Full);
+    *peer_side.inner.keyboard_epoch.lock().await = (57, "zz-other-device".to_string());
+    assert!(
+        peer_side
+            .observe_keyboard_epoch(keyboard_epoch, LOCAL_ID)
+            .await
+    );
+}
+
+#[tokio::test]
+async fn destination_is_you_at_same_epoch_keeps_owner() {
+    // A local-safe return carries the current epoch unbumped. Minting
+    // ourselves as owner at that same number would split the two clocks.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, _rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+    // Owner sorts below LOCAL_ID, so an equal-epoch "mint myself" would win.
+    *runtime.inner.keyboard_epoch.lock().await = (5, "a-device".to_string());
+
+    runtime
+        .handle_control_return(
+            PEER_ID,
+            PEER_ID.to_string(),
+            LOCAL_ID.to_string(),
+            ScreenPosition::Center,
+            LOCAL_ID.to_string(),
+            5,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        *runtime.inner.keyboard_epoch.lock().await,
+        (5, "a-device".to_string())
+    );
+}
+
+#[tokio::test]
+async fn small_or_typing_time_motion_does_not_claim() {
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+    runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
+
+    // Jitter below the threshold keeps the destination.
+    runtime
+        .handle_local_input_captured(captured_mouse_move())
+        .await;
+    assert_eq!(
+        runtime.current_keyboard_target().await.as_deref(),
+        Some(PEER_ID)
+    );
+    assert!(rx.try_recv().is_err());
+
+    // Right after a local key, even a big sweep is not a claim...
+    runtime
+        .handle_local_input_captured(captured_key(key_down(), true))
+        .await;
+    runtime
+        .handle_local_input_captured(captured_key(key_up(), true))
+        .await;
+    while rx.try_recv().is_ok() {}
+    runtime
+        .handle_local_input_captured(captured_mouse_sweep())
+        .await;
+    assert_eq!(
+        runtime.current_keyboard_target().await.as_deref(),
+        Some(PEER_ID)
+    );
+
+    // ...but a click is.
+    runtime
+        .handle_local_input_captured(CapturedInput {
+            event: InputEvent::MouseButtonDown {
+                button: crate::types::MouseButton::Left,
+            },
+            mouse_position: None,
+            modifiers: InputModifiers::default(),
+            swallowed: false,
+        })
+        .await;
+    assert_eq!(runtime.current_keyboard_target().await, None);
+}
+
+#[tokio::test]
+async fn key_typed_locally_is_never_forwarded() {
+    // The hook let the key through (routing flipped after it decided):
+    // forwarding it as well would type it twice.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+    runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
+
+    runtime
+        .handle_local_input_captured(captured_key(key_down(), false))
+        .await;
+    runtime
+        .handle_local_input_captured(captured_key(key_up(), false))
+        .await;
+
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn swallowed_key_without_destination_types_locally() {
+    // The hook ate the key, then routing went local: the key is re-injected
+    // here (press and release) instead of being lost, and nothing is sent.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+
+    runtime
+        .handle_local_input_captured(captured_key(key_down(), true))
+        .await;
+    let debug = runtime.input_debug_snapshot().await;
+    assert!(debug
+        .recent
+        .iter()
+        .any(|entry| entry.stage.starts_with("local_reinject")));
+    assert_eq!(runtime.inner.locally_reinjected_keys.lock().await.len(), 1);
+
+    // Even if routing now points at the peer, the release follows the press.
+    runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
+    runtime
+        .handle_local_input_captured(captured_key(key_up(), true))
+        .await;
+    assert!(runtime
+        .inner
+        .locally_reinjected_keys
+        .lock()
+        .await
+        .is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn release_is_injected_even_when_destination_elsewhere() {
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, _rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+
+    runtime
+        .handle_received_input(PEER_ID, input_packet(key_down(), 1))
+        .await
+        .ok();
+    // Our cursor left with the peer's: our destination now points at it.
+    runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
+    runtime
+        .handle_received_input(PEER_ID, input_packet(key_up(), 2))
+        .await
+        .ok();
+
+    let debug = runtime.input_debug_snapshot().await;
+    assert_eq!(
+        debug.counters.remote_keyboard_dropped, 0,
+        "a release of a key the peer pressed here must not be gated"
+    );
+    assert!(runtime
+        .inner
+        .injected_held_by_peer
+        .lock()
+        .await
+        .get(PEER_ID)
+        .is_none_or(HashMap::is_empty));
+
+    // A release for something the peer never pressed here is still gated.
+    runtime
+        .handle_received_input(PEER_ID, input_packet(key_up(), 3))
+        .await
+        .ok();
+    let debug = runtime.input_debug_snapshot().await;
+    assert_eq!(debug.counters.remote_keyboard_dropped, 1);
+}
+
+#[tokio::test]
+async fn disconnect_releases_keys_the_peer_held_here() {
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, _rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+    runtime
+        .handle_received_input(PEER_ID, input_packet(key_down(), 1))
+        .await
+        .ok();
+    let injected = runtime
+        .inner
+        .injected_held_by_peer
+        .lock()
+        .await
+        .get(PEER_ID)
+        .map_or(0, HashMap::len);
+
+    runtime.unregister_connection(PEER_ID).await;
+
+    assert!(runtime.inner.injected_held_by_peer.lock().await.is_empty());
+    let debug = runtime.input_debug_snapshot().await;
+    let released = debug
+        .recent
+        .iter()
+        .filter(|entry| entry.stage == "remote_released")
+        .count();
+    assert_eq!(released, injected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_sends_enqueue_in_sequence_order() {
+    // Bridge, mouse flush and release paths send concurrently; the receiver
+    // drops anything not above its high-water mark, so queue order must
+    // equal sequence order.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(512);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+
+    let mut tasks = Vec::new();
+    for i in 0..200 {
+        let runtime = runtime.clone();
+        tasks.push(tokio::spawn(async move {
+            runtime
+                .send_input_event_to_peer(PEER_ID, InputEvent::MouseMove { dx: i, dy: 0 })
+                .await
+        }));
+    }
+    for task in tasks {
+        assert!(task.await.unwrap());
+    }
+
+    let mut last = 0;
+    while let Ok(envelope) = rx.try_recv() {
+        let WsEnvelope::SecureInput { packet } = envelope else {
+            continue;
+        };
+        assert!(packet.sequence > last, "queue order broke sequence order");
+        last = packet.sequence;
+    }
+    assert_eq!(last, 200);
+}
+
+#[tokio::test]
+async fn keys_during_handoff_await_cannot_type_locally_and_forward() {
+    // The ack round trip runs before routing flips. Keys pressed during it
+    // used to type here AND be forwarded once the handoff landed; local
+    // keyboard blocking now starts before the await, so they land once.
+    let runtime = test_runtime(InputShareMode::Full);
+    let (tx, mut rx) = mpsc::channel(32);
+    runtime.register_connection(PEER_ID.to_string(), tx).await;
+
+    let pending = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.set_control_target(PEER_ID).await }
+    });
+
+    let handoff = rx.recv().await.expect("peer must receive the handoff");
+    assert!(matches!(handoff, WsEnvelope::ControlHandoff { .. }));
+    let debug = runtime.input_debug_snapshot().await;
+    assert!(
+        debug
+            .recent
+            .iter()
+            .any(|entry| entry.stage == "handoff_keyboard_block"),
+        "local keyboard must be blocked before the ack is awaited"
+    );
+
+    runtime
+        .handle_control_handoff_ack(
+            PEER_ID,
+            PEER_ID.to_string(),
+            LOCAL_ID.to_string(),
+            ScreenPosition::Center,
+        )
+        .await
+        .unwrap();
+    pending.await.unwrap().unwrap();
+    assert_eq!(
+        runtime.current_keyboard_target().await.as_deref(),
+        Some(PEER_ID)
+    );
+
+    runtime
+        .handle_local_input_captured(captured_key(key_down(), true))
+        .await;
+
+    assert!(matches!(rx.try_recv(), Ok(WsEnvelope::SecureInput { .. })));
+    assert!(rx.try_recv().is_err(), "key must be delivered exactly once");
 }
