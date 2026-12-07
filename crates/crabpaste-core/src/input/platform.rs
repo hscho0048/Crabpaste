@@ -164,6 +164,12 @@ impl CaptureState {
     /// clears it. A KeyUp with no latch (press not seen by the hook, so the
     /// OS saw it) always passes, or that key would stay down locally.
     fn latch_key(&self, vk: u32, is_down: bool) -> bool {
+        if matches!(vk as u16, VK_HANGUL_CODE | VK_HANJA_CODE) {
+            // Han/Eng and Hanja keys often send KeyDown with no KeyUp, so a
+            // latch would never clear and pin every later press to the first
+            // press's decision. They never auto-repeat: decide each event.
+            return self.should_block_keyboard();
+        }
         let block = self.should_block_keyboard() && is_down;
         let Ok(mut latch) = self.key_latch.lock() else {
             return block;
@@ -1336,5 +1342,24 @@ fn vk_from_key_name(key: &str) -> Option<u16> {
         _ => key
             .strip_prefix("VK")
             .and_then(|hex| u16::from_str_radix(hex, 16).ok()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hangul_press_without_release_does_not_pin_later_presses() {
+        let state = CaptureState::new();
+        // Pressed while typing locally; the key never reports KeyUp.
+        assert!(!state.latch_key(VK_HANGUL_CODE as u32, true));
+        // Now controlling a peer: the next press must be swallowed.
+        state.block_keyboard.store(true, Ordering::Relaxed);
+        assert!(state.latch_key(VK_HANGUL_CODE as u32, true));
+        // Ordinary keys still keep their press decision for the release.
+        assert!(state.latch_key(0x41, true));
+        state.block_keyboard.store(false, Ordering::Relaxed);
+        assert!(state.latch_key(0x41, false));
     }
 }
