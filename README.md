@@ -75,20 +75,20 @@ target\aarch64-pc-windows-msvc\release\crabpaste-tauri.exe
 Windows x64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.1 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.2 -OutDir dist
 ```
 
 Windows ARM64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.1 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.2 -OutDir dist
 ```
 
 결과물:
 
 ```text
-dist\crabpaste-tauri-0.3.1-x64.msi
-dist\crabpaste-tauri-0.3.1-arm64.msi
+dist\crabpaste-tauri-0.3.2-x64.msi
+dist\crabpaste-tauri-0.3.2-arm64.msi
 ```
 
 ## GitHub Release
@@ -96,8 +96,8 @@ dist\crabpaste-tauri-0.3.1-arm64.msi
 `v*` 태그를 push하면 GitHub Actions가 Windows x64/ARM64 MSI를 빌드해 GitHub Release asset으로 업로드합니다.
 
 ```powershell
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.3.2
+git push origin v0.3.2
 ```
 
 ## 개발 검증
