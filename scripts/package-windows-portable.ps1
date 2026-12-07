@@ -16,11 +16,11 @@ switch ($Target) {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $DocsRoot = Join-Path $Root "docs"
-$GuiBinary = Join-Path $Root ("target/{0}/release/crabpaste.exe" -f $Target)
+$GuiBinary = Join-Path $Root ("target/{0}/release/crabpaste-tauri.exe" -f $Target)
 $CliBinary = Join-Path $Root ("target/{0}/release/crabpastectl.exe" -f $Target)
 
 if (-not (Test-Path $GuiBinary) -or -not (Test-Path $CliBinary)) {
-    throw "Binaries not found under target/$Target/release.`nRun: cargo build --release -p crabpaste-gui -p crabpaste-cli --target $Target"
+    throw "Binaries not found under target/$Target/release.`nRun: cargo tauri build --target $Target --no-bundle; cargo build --release -p crabpaste-cli --target $Target"
 }
 
 $Stage = Join-Path $Root ("{0}/stage/crabpaste-{1}-{2}-portable" -f $OutDir, $Version, $Arch)
@@ -35,7 +35,7 @@ if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Root $OutDir) | Out-Null
 
-Copy-Item $GuiBinary (Join-Path $Stage "crabpaste.exe")
+Copy-Item $GuiBinary (Join-Path $Stage "crabpaste-tauri.exe")
 Copy-Item $CliBinary (Join-Path $Stage "crabpastectl.exe")
 Copy-Item (Join-Path $Root "README.md") (Join-Path $Stage "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE")

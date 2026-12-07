@@ -22,7 +22,7 @@ pub struct LaunchOptions {
 pub struct RunningAgent {
     runtime: AppRuntime,
     listen_port: u16,
-    _discovery: DiscoveryHandle,
+    discovery: Option<DiscoveryHandle>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: Option<tokio::task::JoinHandle<()>>,
     clipboard_bridge_task: Option<tokio::task::JoinHandle<()>>,
@@ -39,6 +39,10 @@ impl RunningAgent {
 
     pub fn listen_port(&self) -> u16 {
         self.listen_port
+    }
+
+    pub fn discovery_active(&self) -> bool {
+        self.discovery.is_some()
     }
 
     pub fn local_base_url(&self) -> String {
@@ -127,19 +131,32 @@ pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgen
     let input_capture_task =
         spawn_input_capture_watchdog(runtime.clone(), input_tx, input_capture_shutdown_rx);
     let input_bridge_task = spawn_input_bridge(runtime.clone(), input_rx);
-    let discovery = discovery::start(runtime.clone()).await?;
-    let connector_task = spawn_connector_loop(runtime.clone());
+    // Bind the server before advertising, so discovery and hello messages
+    // carry the actual port even when the configured one was taken.
     let (listen_port, shutdown_tx, server_task) = spawn_http_server(
         runtime.clone(),
         &persisted.config.listen_addr,
         persisted.config.listen_port,
     )
     .await?;
+    if listen_port != persisted.config.listen_port {
+        runtime.set_actual_listen_port(listen_port).await;
+    }
+    let discovery = match discovery::start(runtime.clone()).await {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::warn!(
+                "mDNS discovery is unavailable, continuing without LAN discovery: {err:#}"
+            );
+            None
+        }
+    };
+    let connector_task = spawn_connector_loop(runtime.clone());
 
     Ok(RunningAgent {
         runtime,
         listen_port,
-        _discovery: discovery,
+        discovery,
         shutdown_tx: Some(shutdown_tx),
         server_task: Some(server_task),
         clipboard_bridge_task: Some(clipboard_bridge_task),
@@ -315,9 +332,21 @@ async fn spawn_http_server(
     listen_port: u16,
 ) -> Result<(u16, oneshot::Sender<()>, tokio::task::JoinHandle<()>)> {
     let bind_addr = format!("{listen_addr}:{listen_port}");
-    let listener = TcpListener::bind(&bind_addr)
-        .await
-        .with_context(|| format!("failed to bind {bind_addr}"))?;
+    let listener = match TcpListener::bind(&bind_addr).await {
+        Ok(listener) => listener,
+        // Configured port taken (usually a stale Crabpaste instance): fall
+        // back to an ephemeral port so the app still opens and works; mDNS
+        // advertises the real port to peers.
+        Err(err) if listen_port != 0 => {
+            tracing::warn!("failed to bind {bind_addr} ({err}); falling back to an ephemeral port");
+            TcpListener::bind(format!("{listen_addr}:0"))
+                .await
+                .with_context(|| format!("failed to bind {listen_addr} on any port"))?
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to bind {bind_addr}"));
+        }
+    };
     let listen_port = listener
         .local_addr()
         .context("failed to read bound local address")?

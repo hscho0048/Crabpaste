@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareSettings {
@@ -306,6 +306,38 @@ pub struct ClipboardMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileTransferFile {
+    pub relative_path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileTransferStart {
+    pub transfer_id: String,
+    pub source_device_id: String,
+    pub target_device_id: String,
+    pub created_at_epoch_s: u64,
+    pub files: Vec<FileTransferFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileTransferChunk {
+    pub transfer_id: String,
+    pub source_device_id: String,
+    pub target_device_id: String,
+    pub relative_path: String,
+    pub offset: u64,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileTransferComplete {
+    pub transfer_id: String,
+    pub source_device_id: String,
+    pub target_device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseButton {
     Left,
@@ -386,6 +418,15 @@ pub enum WsEnvelope {
     Clipboard {
         message: ClipboardMessage,
     },
+    FileTransferStart {
+        transfer: FileTransferStart,
+    },
+    FileTransferChunk {
+        chunk: FileTransferChunk,
+    },
+    FileTransferComplete {
+        complete: FileTransferComplete,
+    },
     Input {
         packet: InputPacket,
     },
@@ -406,8 +447,11 @@ pub enum WsEnvelope {
         source_device_id: String,
         target_device_id: String,
         boundary: ScreenPosition,
+        /// Where the shared keyboard destination now lives: the sender's id
+        /// ("focus stays with me") or the receiver's id ("the cursor came
+        /// home to you"). Empty (legacy peers) is treated as the receiver.
         #[serde(default)]
-        preserve_keyboard_focus: bool,
+        destination_device_id: String,
     },
     ControlCancel {
         source_device_id: String,
@@ -420,6 +464,32 @@ pub enum WsEnvelope {
         ts: u64,
     },
     Unpair,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferDirection {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferStatus {
+    Started,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferActivity {
+    pub at_epoch_ms: u64,
+    pub direction: TransferDirection,
+    pub peer_name: String,
+    pub files: usize,
+    pub total_bytes: u64,
+    pub status: TransferStatus,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

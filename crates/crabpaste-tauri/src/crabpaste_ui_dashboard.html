@@ -11,36 +11,46 @@
 <main data-app-main class="shell">
   <section class="content scrollbar">
     <div class="content-inner">
+      <div id="health-banner" class="alert" role="alert"></div>
+
       <div class="page-header">
         <div>
           <h1 class="page-title" data-i18n="dashboard.pageTitle">Dashboard</h1>
           <p class="page-meta" id="dashboard-device">Loading...</p>
         </div>
         <div class="button-row">
-          <button id="generate-code" class="button primary" data-i18n="dashboard.generateCode">Generate code</button>
-          <a class="button" href="crabpaste_ui_pairing.html" data-i18n="dashboard.pairing">Pairing</a>
           <button id="return-local" class="button" data-i18n="common.returnLocal">Return local</button>
+          <a class="button" href="crabpaste_ui_pairing.html" data-i18n="dashboard.pairing">Pairing</a>
         </div>
       </div>
 
       <section class="hero-grid">
-        <article class="pair-card">
-          <div class="device-row">
-            <div>
-              <p class="eyebrow" data-i18n="dashboard.pairCode">Pairing code</p>
-              <p id="pair-code-text" class="pair-code">------</p>
-              <p id="pair-code-expiry" class="status-line" data-i18n="dashboard.pairingHint">Generate a code when pairing another PC.</p>
-            </div>
-            <a class="button" href="crabpaste_ui_pairing.html" data-i18n="dashboard.openPairing">Open pairing</a>
+        <article id="control-flow" class="control-flow">
+          <div class="flow-node active">
+            <span class="flow-node-role" data-i18n="flow.thisPc">This PC</span>
+            <p class="flow-node-name" data-sidebar-device-name>-</p>
+            <span class="flow-node-meta" id="flow-local-meta">-</span>
+          </div>
+          <div class="flow-connector">
+            <span class="flow-caption" id="flow-caption" data-i18n="flow.captionLocal">Input stays local</span>
+            <span class="flow-arrow" aria-hidden="true"></span>
+            <span id="flow-status" class="pill info" data-i18n="common.local">Local</span>
+          </div>
+          <div class="flow-node" id="flow-remote-node">
+            <span class="flow-node-role" data-i18n="flow.target">Control target</span>
+            <p class="flow-node-name" id="flow-remote-name" data-i18n="flow.noTarget">No active target</p>
+            <span class="flow-node-meta" id="flow-remote-meta" data-i18n="flow.noTargetMeta">Cross a screen edge to take control</span>
           </div>
         </article>
-        <article class="tool-panel address-panel">
-          <p class="eyebrow" data-i18n="dashboard.addressEyebrow">This PC</p>
-          <div class="copy-line">
-            <span id="dashboard-address" class="mono">-</span>
-            <button id="copy-address" class="button ghost" data-i18n="common.copy">Copy</button>
+
+        <article class="pair-card">
+          <p class="eyebrow" data-i18n="dashboard.pairCode">Pairing code</p>
+          <p id="pair-code-text" class="pair-code">------</p>
+          <p id="pair-code-expiry" class="status-line" data-i18n="dashboard.pairingHint">Generate a code when pairing another PC.</p>
+          <div class="button-row" style="margin-top: 12px;">
+            <button id="generate-code" class="button primary" data-i18n="dashboard.generateCode">Generate code</button>
+            <a class="button ghost" href="crabpaste_ui_pairing.html" data-i18n="dashboard.openPairing">Open pairing</a>
           </div>
-          <div id="dashboard-recovery" class="channel-list"></div>
         </article>
       </section>
 
@@ -67,29 +77,41 @@
         </article>
       </div>
 
-      <section class="section">
-        <h2 class="section-heading" data-i18n="dashboard.sharingStatus">Sharing status</h2>
-        <div class="tool-panel" style="padding: 18px;">
-          <div class="device-row">
-            <div>
-              <p class="toggle-title" data-i18n="dashboard.sharingTitle">Global sharing settings</p>
-              <p class="toggle-copy" data-i18n="dashboard.sharingSubtitle">Edit these in one place so every screen reflects the same state.</p>
-            </div>
-            <a class="button primary" href="crabpaste_ui_setting.html" data-i18n="dashboard.sharingManage">Manage sharing</a>
-          </div>
-          <div id="sharing-summary" class="channel-list"></div>
-        </div>
-      </section>
-
       <section class="section split">
         <div>
-          <h2 class="section-heading" data-i18n="dashboard.availableDevices">Available devices</h2>
+          <h2 class="section-heading" data-i18n="dashboard.connectionMap">Device connections</h2>
           <div id="available-devices" class="grid"></div>
         </div>
         <aside>
-          <h2 class="section-heading" data-i18n="dashboard.recovery">Recovery</h2>
-          <div class="tool-panel" style="padding: 18px;">
+          <h2 class="section-heading" data-i18n="dashboard.sharingStatus">Sharing</h2>
+          <div class="tool-panel" style="padding: 16px;">
+            <div class="device-row">
+              <p class="toggle-title" data-i18n="dashboard.sharingTitle">Global sharing</p>
+              <a class="button" href="crabpaste_ui_setting.html" data-i18n="dashboard.sharingManage">Manage</a>
+            </div>
+            <div id="sharing-summary" class="channel-list"></div>
+          </div>
+
+          <h2 class="section-heading" style="margin-top: 20px;" data-i18n="dashboard.transfers">File transfers</h2>
+          <div class="tool-panel" style="padding: 16px;">
+            <div id="transfer-activity" class="transfer-list"></div>
+          </div>
+        </aside>
+      </section>
+
+      <details class="diagnostics">
+        <summary data-i18n="dashboard.diagnostics">Diagnostics</summary>
+        <div class="diagnostics-body">
+          <div class="diagnostics-block">
+            <p class="eyebrow" data-i18n="dashboard.addressEyebrow">This PC</p>
+            <div class="copy-line">
+              <span id="dashboard-address" class="mono">-</span>
+              <button id="copy-address" class="button ghost" data-i18n="common.copy">Copy</button>
+            </div>
+          </div>
+          <div class="diagnostics-block">
             <p class="eyebrow" data-i18n="dashboard.recoveryEyebrow">Input recovery</p>
+            <div id="dashboard-recovery" class="channel-list"></div>
             <div class="button-row" style="margin-top: 10px;">
               <span class="kbd">Ctrl</span>
               <span class="kbd">Alt</span>
@@ -97,8 +119,8 @@
             </div>
             <p class="status-line" id="recovery-status" data-i18n="dashboard.recoveryLocal">Local control is available from this device.</p>
           </div>
-        </aside>
-      </section>
+        </div>
+      </details>
     </div>
   </section>
 </main>

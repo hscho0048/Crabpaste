@@ -3,8 +3,10 @@
     $,
     channelPill,
     controlLabel,
+    discoveredAddress,
     effectiveInputMode,
     escapeHtml,
+    formatCode,
     initShell,
     inputModeLabel,
     invoke,
@@ -20,54 +22,79 @@
   initShell({ activePage: "dashboard" });
 
   async function refreshDashboard() {
+    let health = null;
     try {
-      const [info, peers, discovered, debug] = await Promise.all([
+      health = await invoke("get_runtime_health");
+      renderHealth(health);
+    } catch (error) {
+      console.error(error);
+    }
+    if (health && !health.agentOk) {
+      return;
+    }
+    try {
+      const [info, peers, discovered, debug, transfers] = await Promise.all([
         invoke("get_info"),
         invoke("get_peers"),
         invoke("get_discovered"),
-        invoke("get_input_debug")
+        invoke("get_input_debug"),
+        invoke("get_transfer_activity")
       ]);
       renderInfo(info, peers, discovered, debug);
+      renderTransfers(transfers);
     } catch (error) {
       console.error(error);
       $("available-devices").innerHTML = `<div class="empty-state">${escapeHtml(t("common.failed", { error: "dashboard" }))}</div>`;
     }
   }
 
-  function discoveredAddress(device) {
-    const host = preferredAddress(device.addresses) || device.host;
-    return formatHostPort(host, device.port);
-  }
-
-  function preferredAddress(addresses = []) {
-    const usable = addresses.filter((address) => {
-      const normalized = String(address ?? "").toLowerCase();
-      return normalized &&
-        !normalized.startsWith("fe80:") &&
-        !normalized.startsWith("169.254.") &&
-        normalized !== "127.0.0.1" &&
-        normalized !== "::1";
-    });
-    return usable.sort((a, b) => addressScore(a) - addressScore(b))[0] || "";
-  }
-
-  function addressScore(address) {
-    const normalized = String(address ?? "").toLowerCase();
-    const parts = normalized.split(".").map((part) => Number.parseInt(part, 10));
-    const isIpv4 = parts.length === 4 && parts.every((part) => Number.isInteger(part));
-    if (!isIpv4) return 100;
-    let score = 0;
-    if (normalized === "192.168.137.1") score += 50;
-    if (parts[3] === 1 || parts[3] === 254) score += 20;
-    return score;
-  }
-
-  function formatHostPort(host, port) {
-    const normalized = String(host ?? "").replace(/^[[(]/, "").replace(/[\])]$/, "");
-    if (normalized.includes(":") && !normalized.startsWith("[")) {
-      return `[${normalized}]:${port}`;
+  function renderHealth(health) {
+    const banner = $("health-banner");
+    if (!banner) return;
+    if (!health.agentOk) {
+      banner.className = "alert danger visible";
+      banner.innerHTML = `<strong>${escapeHtml(t("dashboard.healthAgentDown"))}</strong>${escapeHtml(t("dashboard.healthAgentDownHelp", { error: health.startupError ?? "" }))}`;
+      return;
     }
-    return `${normalized}:${port}`;
+    if (!health.discoveryActive) {
+      banner.className = "alert warn visible";
+      banner.innerHTML = `<strong>${escapeHtml(t("dashboard.healthDiscoveryOff"))}</strong>${escapeHtml(t("dashboard.healthDiscoveryOffHelp", { port: health.listenPort }))}`;
+      return;
+    }
+    banner.className = "alert";
+    banner.innerHTML = "";
+  }
+
+  function renderTransfers(transfers) {
+    const container = $("transfer-activity");
+    if (!container) return;
+    if (!Array.isArray(transfers) || transfers.length === 0) {
+      container.innerHTML = `<p class="status-line">${escapeHtml(t("dashboard.transfersEmpty"))}</p>`;
+      return;
+    }
+    container.innerHTML = transfers.slice(0, 6).map((item) => {
+      const direction = item.direction === "incoming" ? t("transfer.incoming") : t("transfer.outgoing");
+      const tone = item.status === "completed" ? "good" : item.status === "failed" ? "danger" : "info";
+      const statusLabel = t(`transfer.${item.status}`);
+      const size = formatBytes(item.total_bytes);
+      const detail = item.detail ? escapeHtml(item.detail) : "";
+      return `
+        <div class="transfer-row">
+          <div class="transfer-main">
+            <p class="transfer-title">${escapeHtml(direction)} · ${escapeHtml(item.peer_name)} · ${escapeHtml(t("transfer.files", { count: item.files }))} · ${escapeHtml(size)}</p>
+            ${detail ? `<p class="transfer-detail" title="${detail}">${detail}</p>` : ""}
+          </div>
+          ${statusPill(statusLabel, tone)}
+        </div>`;
+    }).join("");
+  }
+
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+    if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
   function renderInfo(info, peers, discovered, debug) {
@@ -90,9 +117,43 @@
       ? t("dashboard.recoveryLocal")
       : t("dashboard.recoveryRemote");
 
+    renderControlFlow(info);
     renderRecovery(debug);
     renderSharingSummary(sharing);
     renderAvailableDevices(peers, discovered, info, debug, sharing);
+  }
+
+  function renderControlFlow(info) {
+    const flow = $("control-flow");
+    if (!flow) return;
+    const state = info.control_status?.state ?? { state: "local" };
+    const isRemote = state.state === "remote";
+    const meta = $("flow-local-meta");
+    if (meta) meta.textContent = info.bind_addr;
+
+    const statusEl = $("flow-status");
+    const caption = $("flow-caption");
+    const remoteNode = $("flow-remote-node");
+    const remoteName = $("flow-remote-name");
+    const remoteMeta = $("flow-remote-meta");
+
+    if (isRemote) {
+      flow.classList.add("remote");
+      remoteNode?.classList.add("active");
+      remoteName.textContent = info.control_status?.active_client_name || t("control.remote");
+      remoteMeta.textContent = t("flow.controllingMeta");
+      caption.textContent = t("flow.captionRemote");
+      statusEl.textContent = t("control.remote");
+      statusEl.className = "pill warn";
+    } else {
+      flow.classList.remove("remote");
+      remoteNode?.classList.remove("active");
+      remoteName.textContent = t("flow.noTarget");
+      remoteMeta.textContent = t("flow.noTargetMeta");
+      caption.textContent = t("flow.captionLocal");
+      statusEl.textContent = t("common.local");
+      statusEl.className = "pill info";
+    }
   }
 
   function renderRecovery(debug) {
@@ -187,10 +248,6 @@
     } catch (error) {
       $("pair-code-expiry").textContent = t("common.failed", { error });
     }
-  }
-
-  function formatCode(code) {
-    return String(code ?? "").replace(/(\d{3})(\d{3})/, "$1 $2");
   }
 
   function updateCodeCountdown(expiresAt) {

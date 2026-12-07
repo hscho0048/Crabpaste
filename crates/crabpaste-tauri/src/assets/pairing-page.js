@@ -2,9 +2,12 @@
   const {
     $,
     escapeHtml,
+    formatCode,
+    formatHostPort,
     initShell,
     invoke,
     loadShellStatus,
+    preferredAddress,
     statusPill,
     t
   } = window.CrabpasteUI;
@@ -13,37 +16,6 @@
   let latestAddress = "";
 
   initShell({ activePage: "pairing" });
-
-  function preferredAddress(addresses = []) {
-    const usable = addresses.filter((address) => {
-      const normalized = String(address ?? "").toLowerCase();
-      return normalized &&
-        !normalized.startsWith("fe80:") &&
-        !normalized.startsWith("169.254.") &&
-        normalized !== "127.0.0.1" &&
-        normalized !== "::1";
-    });
-    return usable.sort((a, b) => addressScore(a) - addressScore(b))[0] || "";
-  }
-
-  function addressScore(address) {
-    const normalized = String(address ?? "").toLowerCase();
-    const parts = normalized.split(".").map((part) => Number.parseInt(part, 10));
-    const isIpv4 = parts.length === 4 && parts.every((part) => Number.isInteger(part));
-    if (!isIpv4) return 100;
-    let score = 0;
-    if (normalized === "192.168.137.1") score += 50;
-    if (parts[3] === 1 || parts[3] === 254) score += 20;
-    return score;
-  }
-
-  function formatHostPort(host, port) {
-    const normalized = String(host ?? "").replace(/^[[(]/, "").replace(/[\])]$/, "");
-    if (normalized.includes(":") && !normalized.startsWith("[")) {
-      return `[${normalized}]:${port}`;
-    }
-    return `${normalized}:${port}`;
-  }
 
   async function refreshPairing() {
     await Promise.all([loadInfo(), loadDiscoveredDevices(), loadShellStatus()]);
@@ -105,10 +77,6 @@
     } catch (error) {
       $("pair-code-expiry").textContent = t("common.failed", { error });
     }
-  }
-
-  function formatCode(code) {
-    return String(code ?? "").replace(/(\d{3})(\d{3})/, "$1 $2");
   }
 
   function updateCodeCountdown(expiresAt) {

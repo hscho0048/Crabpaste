@@ -58,23 +58,37 @@ Required tools:
 - .NET SDK
 - Tauri prepares the WiX tools used for MSI builds.
 
-Windows x64 MSI:
+Plain executables (no installer):
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0 -OutDir dist
-```
-
-Windows ARM64 MSI:
-
-```powershell
-.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.2.0 -OutDir dist
+cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
+cargo tauri build --target aarch64-pc-windows-msvc --no-bundle
 ```
 
 Outputs:
 
 ```text
-dist\crabpaste-tauri-0.2.0-x64.msi
-dist\crabpaste-tauri-0.2.0-arm64.msi
+target\x86_64-pc-windows-msvc\release\crabpaste-tauri.exe
+target\aarch64-pc-windows-msvc\release\crabpaste-tauri.exe
+```
+
+Windows x64 MSI:
+
+```powershell
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.0 -OutDir dist
+```
+
+Windows ARM64 MSI:
+
+```powershell
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.0 -OutDir dist
+```
+
+Outputs:
+
+```text
+dist\crabpaste-tauri-0.3.0-x64.msi
+dist\crabpaste-tauri-0.3.0-arm64.msi
 ```
 
 ## GitHub Release
@@ -82,8 +96,8 @@ dist\crabpaste-tauri-0.2.0-arm64.msi
 Push a `v*` tag to let GitHub Actions build Windows x64/ARM64 MSI installers and upload them as GitHub Release assets.
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 ## Development Checks
@@ -102,9 +116,8 @@ crates/
   crabpaste-tauri/src-tauri/   Tauri backend
   crabpaste-tauri/src/         Tauri static UI
   crabpaste-cli/               CLI
-  crabpaste-gui/               Previous egui GUI
 scripts/                       Build and packaging scripts
-packaging/                     MSI packaging configuration
+packaging/                     systemd service packaging
 docs/                          Deployment, privacy, and legal documents
 ```
 

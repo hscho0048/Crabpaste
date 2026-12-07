@@ -25,12 +25,11 @@ esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOCS_DIR="$ROOT_DIR/docs"
-GUI_BIN="$ROOT_DIR/target/$TARGET/release/crabpaste"
 CLI_BIN="$ROOT_DIR/target/$TARGET/release/crabpastectl"
 
-if [[ ! -f "$GUI_BIN" || ! -f "$CLI_BIN" ]]; then
+if [[ ! -f "$CLI_BIN" ]]; then
   echo "missing binaries under target/$TARGET/release" >&2
-  echo "run: cargo build --release -p crabpaste-gui -p crabpaste-cli --target $TARGET" >&2
+  echo "run: cargo build --release -p crabpaste-cli --target $TARGET" >&2
   exit 1
 fi
 
@@ -40,9 +39,8 @@ ARCHIVE_PATH="$ROOT_DIR/$OUT_DIR/crabpaste-$VERSION-$ARCHIVE_SUFFIX.tar.gz"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/packaging/systemd" "$ROOT_DIR/$OUT_DIR"
 
-cp "$GUI_BIN" "$STAGE_DIR/bin/crabpaste"
 cp "$CLI_BIN" "$STAGE_DIR/bin/crabpastectl"
-chmod +x "$STAGE_DIR/bin/crabpaste" "$STAGE_DIR/bin/crabpastectl"
+chmod +x "$STAGE_DIR/bin/crabpastectl"
 
 cp "$ROOT_DIR/README.md" "$STAGE_DIR/README.md"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"

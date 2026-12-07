@@ -58,23 +58,37 @@ GitHub Releases에서 PC 아키텍처에 맞는 MSI를 내려받아 모든 PC에
 - .NET SDK
 - Windows MSI 빌드용 WiX 도구는 Tauri가 자동으로 준비합니다.
 
-Windows x64 MSI:
+설치 없이 실행 파일만 빌드:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0 -OutDir dist
-```
-
-Windows ARM64 MSI:
-
-```powershell
-.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.2.0 -OutDir dist
+cargo tauri build --target x86_64-pc-windows-msvc --no-bundle
+cargo tauri build --target aarch64-pc-windows-msvc --no-bundle
 ```
 
 결과물:
 
 ```text
-dist\crabpaste-tauri-0.2.0-x64.msi
-dist\crabpaste-tauri-0.2.0-arm64.msi
+target\x86_64-pc-windows-msvc\release\crabpaste-tauri.exe
+target\aarch64-pc-windows-msvc\release\crabpaste-tauri.exe
+```
+
+Windows x64 MSI:
+
+```powershell
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.0 -OutDir dist
+```
+
+Windows ARM64 MSI:
+
+```powershell
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.0 -OutDir dist
+```
+
+결과물:
+
+```text
+dist\crabpaste-tauri-0.3.0-x64.msi
+dist\crabpaste-tauri-0.3.0-arm64.msi
 ```
 
 ## GitHub Release
@@ -82,8 +96,8 @@ dist\crabpaste-tauri-0.2.0-arm64.msi
 `v*` 태그를 push하면 GitHub Actions가 Windows x64/ARM64 MSI를 빌드해 GitHub Release asset으로 업로드합니다.
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 ## 개발 검증
@@ -102,9 +116,8 @@ crates/
   crabpaste-tauri/src-tauri/   Tauri 백엔드
   crabpaste-tauri/src/         Tauri 정적 UI
   crabpaste-cli/               CLI
-  crabpaste-gui/               이전 egui GUI
 scripts/                       빌드 및 패키징 스크립트
-packaging/                     MSI 패키징 설정
+packaging/                     systemd 서비스 패키징
 docs/                          배포, 개인정보, 법적 문서
 ```
 

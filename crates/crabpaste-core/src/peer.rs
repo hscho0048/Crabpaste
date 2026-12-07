@@ -1,4 +1,4 @@
-use crate::agent::{AppRuntime, OutboundPlan};
+use crate::agent::{AppRuntime, OutboundPlan, PEER_MESSAGE_QUEUE_CAPACITY};
 use crate::types::WsEnvelope;
 use crate::util::host_for_url;
 use anyhow::{Context, Result};
@@ -145,6 +145,19 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
         WsEnvelope::Clipboard { message } => {
             runtime.handle_received_clipboard(peer_id, message).await?;
         }
+        WsEnvelope::FileTransferStart { transfer } => {
+            runtime
+                .handle_file_transfer_start(peer_id, transfer)
+                .await?;
+        }
+        WsEnvelope::FileTransferChunk { chunk } => {
+            runtime.handle_file_transfer_chunk(peer_id, chunk).await?;
+        }
+        WsEnvelope::FileTransferComplete { complete } => {
+            runtime
+                .handle_file_transfer_complete(peer_id, complete)
+                .await?;
+        }
         WsEnvelope::Input { packet } => {
             runtime.handle_received_input(peer_id, packet).await?;
         }
@@ -175,7 +188,7 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
             source_device_id,
             target_device_id,
             boundary,
-            preserve_keyboard_focus,
+            destination_device_id,
         } => {
             runtime
                 .handle_control_return(
@@ -183,7 +196,7 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
                     source_device_id,
                     target_device_id,
                     boundary,
-                    preserve_keyboard_focus,
+                    destination_device_id,
                 )
                 .await?;
         }
@@ -207,19 +220,18 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
     Ok(())
 }
 
-async fn open_peer_session(
-    runtime: &AppRuntime,
-    peer_id: &str,
-) -> mpsc::UnboundedReceiver<WsEnvelope> {
-    let (tx, rx) = mpsc::unbounded_channel::<WsEnvelope>();
+async fn open_peer_session(runtime: &AppRuntime, peer_id: &str) -> mpsc::Receiver<WsEnvelope> {
+    let (tx, rx) = mpsc::channel::<WsEnvelope>(PEER_MESSAGE_QUEUE_CAPACITY);
 
     runtime
         .register_connection(peer_id.to_string(), tx.clone())
         .await;
     runtime.clear_connecting(peer_id).await;
-    let _ = tx.send(WsEnvelope::Hello {
-        device: runtime.local_card().await,
-    });
+    let _ = tx
+        .send(WsEnvelope::Hello {
+            device: runtime.local_card().await,
+        })
+        .await;
 
     rx
 }

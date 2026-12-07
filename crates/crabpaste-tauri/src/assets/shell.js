@@ -43,11 +43,9 @@
       "common.saved": "Saved",
       "common.saving": "Saving...",
       "common.secureDesktop": "Secure desktop",
-      "common.trusted": "Trusted",
       "control.remote": "Remote",
       "control.remoteNamed": "Remote: {name}",
       "dashboard.addressEyebrow": "This PC",
-      "dashboard.availableDevices": "Available devices",
       "dashboard.captureLive": "Capture live",
       "dashboard.captureStopped": "Capture stopped",
       "dashboard.controlLabel": "Control",
@@ -72,11 +70,31 @@
       "dashboard.sharingLabel": "Sharing",
       "dashboard.sharingManage": "Manage sharing",
       "dashboard.sharingStatus": "Sharing status",
-      "dashboard.sharingSubtitle": "Edit these in one place so every screen reflects the same state.",
       "dashboard.sharingTitle": "Global sharing settings",
       "dashboard.tileNearbyNote": "mDNS discovery",
       "dashboard.tilePausedNote": "All channels stopped",
       "dashboard.pairCode": "Pairing code",
+      "dashboard.healthAgentDown": "Background agent failed to start",
+      "dashboard.healthAgentDownHelp": "Close any stale crabpaste-tauri.exe in Task Manager, make sure no other app holds the Crabpaste port, then restart. Details: {error}",
+      "dashboard.healthDiscoveryOff": "LAN discovery (mDNS) is unavailable",
+      "dashboard.healthDiscoveryOffHelp": "Devices will not appear automatically. Pair manually with the other PC's IP:port from the Pairing page. Listening on port {port}.",
+      "dashboard.transfers": "File transfers",
+      "dashboard.transfersEmpty": "Drag files from Explorer while controlling the other PC. Activity appears here.",
+      "dashboard.connectionMap": "Device connections",
+      "dashboard.diagnostics": "Diagnostics",
+      "flow.thisPc": "This PC",
+      "flow.target": "Control target",
+      "flow.noTarget": "No active target",
+      "flow.noTargetMeta": "Cross a screen edge to take control",
+      "flow.controllingMeta": "Receiving your keyboard and mouse",
+      "flow.captionLocal": "Input stays local",
+      "flow.captionRemote": "Controlling",
+      "transfer.incoming": "Received",
+      "transfer.outgoing": "Sent",
+      "transfer.started": "In progress",
+      "transfer.completed": "Done",
+      "transfer.failed": "Failed",
+      "transfer.files": "{count} file(s)",
       "devices.availableDevices": "Available devices",
       "devices.failedAvailable": "Discovery failed.",
       "devices.failedSaved": "Failed to load saved devices.",
@@ -200,11 +218,9 @@
       "common.saved": "저장됨",
       "common.saving": "저장 중...",
       "common.secureDesktop": "보안 데스크톱",
-      "common.trusted": "신뢰됨",
       "control.remote": "원격",
       "control.remoteNamed": "원격: {name}",
       "dashboard.addressEyebrow": "이 PC",
-      "dashboard.availableDevices": "연결 가능한 기기",
       "dashboard.captureLive": "캡처 실행 중",
       "dashboard.captureStopped": "캡처 중지됨",
       "dashboard.controlLabel": "제어",
@@ -229,11 +245,31 @@
       "dashboard.sharingLabel": "공유",
       "dashboard.sharingManage": "공유 설정",
       "dashboard.sharingStatus": "공유 상태",
-      "dashboard.sharingSubtitle": "한 곳에서 설정하면 모든 화면에 같은 상태가 반영됩니다.",
       "dashboard.sharingTitle": "전체 공유 설정",
       "dashboard.tileNearbyNote": "mDNS 발견",
       "dashboard.tilePausedNote": "모든 채널 중지됨",
       "dashboard.pairCode": "페어링 코드",
+      "dashboard.healthAgentDown": "백그라운드 에이전트 시작 실패",
+      "dashboard.healthAgentDownHelp": "작업 관리자에서 남아 있는 crabpaste-tauri.exe를 종료하고, 다른 앱이 Crabpaste 포트를 사용하고 있지 않은지 확인한 뒤 다시 시작하세요. 상세: {error}",
+      "dashboard.healthDiscoveryOff": "LAN 검색(mDNS)을 사용할 수 없음",
+      "dashboard.healthDiscoveryOffHelp": "기기가 자동으로 표시되지 않습니다. 페어링 화면에서 상대 PC의 IP:포트로 직접 페어링하세요. 수신 포트: {port}.",
+      "dashboard.transfers": "파일 전송",
+      "dashboard.transfersEmpty": "상대 PC를 제어하는 동안 탐색기에서 파일을 끌어다 놓으면 여기에 표시됩니다.",
+      "dashboard.connectionMap": "기기 연결",
+      "dashboard.diagnostics": "진단",
+      "flow.thisPc": "이 PC",
+      "flow.target": "제어 대상",
+      "flow.noTarget": "활성 대상 없음",
+      "flow.noTargetMeta": "화면 경계를 넘어가면 제어가 시작됩니다",
+      "flow.controllingMeta": "이 PC의 키보드와 마우스를 받는 중",
+      "flow.captionLocal": "입력이 로컬에 있음",
+      "flow.captionRemote": "제어 중",
+      "transfer.incoming": "받음",
+      "transfer.outgoing": "보냄",
+      "transfer.started": "진행 중",
+      "transfer.completed": "완료",
+      "transfer.failed": "실패",
+      "transfer.files": "파일 {count}개",
       "devices.availableDevices": "연결 가능한 기기",
       "devices.failedAvailable": "기기 발견 실패.",
       "devices.failedSaved": "저장된 기기를 불러오지 못했습니다.",
@@ -447,6 +483,46 @@
     return `<span class="channel ${enabled ? "on" : ""}">${escapeHtml(label)} ${enabled ? t("common.on") : t("common.off")}</span>`;
   }
 
+  function discoveredAddress(device) {
+    const host = preferredAddress(device.addresses) || device.host;
+    return formatHostPort(host, device.port);
+  }
+
+  function preferredAddress(addresses = []) {
+    const usable = addresses.filter((address) => {
+      const normalized = String(address ?? "").toLowerCase();
+      return normalized &&
+        !normalized.startsWith("fe80:") &&
+        !normalized.startsWith("169.254.") &&
+        normalized !== "127.0.0.1" &&
+        normalized !== "::1";
+    });
+    return usable.sort((a, b) => addressScore(a) - addressScore(b))[0] || "";
+  }
+
+  function addressScore(address) {
+    const normalized = String(address ?? "").toLowerCase();
+    const parts = normalized.split(".").map((part) => Number.parseInt(part, 10));
+    const isIpv4 = parts.length === 4 && parts.every((part) => Number.isInteger(part));
+    if (!isIpv4) return 100;
+    let score = 0;
+    if (normalized === "192.168.137.1") score += 50;
+    if (parts[3] === 1 || parts[3] === 254) score += 20;
+    return score;
+  }
+
+  function formatHostPort(host, port) {
+    const normalized = String(host ?? "").replace(/^[[(]/, "").replace(/[\])]$/, "");
+    if (normalized.includes(":") && !normalized.startsWith("[")) {
+      return `[${normalized}]:${port}`;
+    }
+    return `${normalized}:${port}`;
+  }
+
+  function formatCode(code) {
+    return String(code ?? "").replace(/(\d{3})(\d{3})/, "$1 $2");
+  }
+
   function renderHeader() {
     return `
       <header class="titlebar">
@@ -545,13 +621,17 @@
     applyLanguage,
     channelPill,
     controlLabel,
+    discoveredAddress,
     escapeHtml,
     effectiveInputMode,
+    formatCode,
+    formatHostPort,
     initShell,
     inputModeLabel,
     invoke,
     loadShellStatus,
     normalizeInputMode,
+    preferredAddress,
     readLanguage,
     renderToggle,
     setLanguage,
