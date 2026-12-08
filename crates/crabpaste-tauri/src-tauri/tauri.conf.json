@@ -1,6 +1,6 @@
 {
   "productName": "Crabpaste",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "identifier": "io.crabpaste.app",
   "build": {
     "frontendDist": "../src"
