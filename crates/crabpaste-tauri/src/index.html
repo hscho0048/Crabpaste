@@ -2,12 +2,31 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
   <title>Crabpaste</title>
   <script>
-    window.location.replace("crabpaste_ui_dashboard.html");
+    try {
+      if (localStorage.getItem("crabpaste.theme") === "dark") {
+        document.documentElement.dataset.theme = "dark";
+      }
+    } catch {}
   </script>
+  <link href="assets/css/tokens.css" rel="stylesheet"/>
+  <link href="assets/css/base.css" rel="stylesheet"/>
+  <link href="assets/css/components.css" rel="stylesheet"/>
+  <link href="assets/css/pages.css" rel="stylesheet"/>
 </head>
 <body>
-  <a href="crabpaste_ui_dashboard.html">Open Crabpaste</a>
+<div id="app-shell"></div>
+<main class="shell">
+  <aside id="app-sidebar" class="sidebar"></aside>
+  <section id="content-scroll" class="content scrollbar">
+    <div class="content-inner">
+      <div id="health-banner" class="alert" role="alert"></div>
+      <div id="view-root"></div>
+    </div>
+  </section>
+</main>
+<script type="module" src="assets/js/main.js"></script>
 </body>
 </html>

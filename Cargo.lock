@@ -744,10 +744,8 @@ dependencies = [
 name = "crabpaste-tauri"
 version = "0.3.2"
 dependencies = [
- "anyhow",
  "crabpaste-core",
  "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-shell",

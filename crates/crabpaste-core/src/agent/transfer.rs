@@ -1,10 +1,67 @@
 //! File transfer protocol handlers and the transfer activity log.
 
-use super::*;
+use super::{validate_peer_envelope, AppRuntime};
+use crate::file_transfer::{self, OutboundFile};
+use crate::input::mouse_enabled;
+use crate::types::{
+    FileTransferChunk, FileTransferComplete, FileTransferFile, FileTransferStart, ShareSettings,
+    TransferActivity, TransferDirection, TransferStatus, WsEnvelope,
+};
+use crate::util::{now_epoch_ms, now_epoch_s};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::prelude::*;
+use std::sync::{Arc, PoisonError};
+
+const TRANSFER_ACTIVITY_LIMIT: usize = 20;
+
+pub(super) type SharedIncoming = Arc<std::sync::Mutex<file_transfer::IncomingTransfer>>;
+
+/// A receiving transfer. The sender id sits beside the shared state so async
+/// code can match a peer without taking the blocking file mutex.
+pub(super) struct IncomingSlot {
+    pub(super) source_peer_id: String,
+    pub(super) transfer: SharedIncoming,
+}
+
+/// Takes the transfer out even while another clone (a chunk task still
+/// finishing) holds the Arc, so its `.part` files never leak.
+fn take_incoming(shared: SharedIncoming) -> file_transfer::IncomingTransfer {
+    match Arc::try_unwrap(shared) {
+        Ok(mutex) => mutex.into_inner().unwrap_or_else(PoisonError::into_inner),
+        Err(shared) => {
+            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        }
+    }
+}
+
+/// Deletes the `.part` files of abandoned transfers; returns how many files
+/// they held.
+pub(super) async fn discard_incoming(transfers: Vec<SharedIncoming>) -> usize {
+    if transfers.is_empty() {
+        return 0;
+    }
+    tokio::task::spawn_blocking(move || {
+        transfers
+            .into_iter()
+            .map(|shared| {
+                let transfer = take_incoming(shared);
+                let files = transfer.files.len();
+                file_transfer::cleanup_transfer(transfer);
+                files
+            })
+            .sum()
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!("transfer cleanup task failed: {err}");
+        0
+    })
+}
 
 impl AppRuntime {
     pub async fn transfer_activity(&self) -> Vec<TransferActivity> {
-        let guard = self.inner.transfer_activity.lock().await;
+        let guard = self.inner.transfers.transfer_activity.lock().await;
         guard.iter().rev().cloned().collect()
     }
 
@@ -18,7 +75,7 @@ impl AppRuntime {
         detail: Option<String>,
     ) {
         let peer_name = self.peer_name_for_id(peer_id).await;
-        let mut guard = self.inner.transfer_activity.lock().await;
+        let mut guard = self.inner.transfers.transfer_activity.lock().await;
         guard.push_back(TransferActivity {
             at_epoch_ms: now_epoch_ms(),
             direction,
@@ -92,13 +149,25 @@ impl AppRuntime {
         self.send_to_peer(peer_id, WsEnvelope::FileTransferStart { transfer: start })
             .await?;
 
-        let mut buffer = vec![0_u8; file_transfer::FILE_CHUNK_BYTES];
         for file in files {
-            let mut input = std::fs::File::open(&file.source_path)
+            let source_path = file.source_path.clone();
+            let mut input = tokio::task::spawn_blocking(move || std::fs::File::open(&source_path))
+                .await
+                .unwrap_or_else(|err| Err(std::io::Error::other(err.to_string())))
                 .with_context(|| format!("failed to open {}", file.source_path.display()))?;
             let mut offset = 0_u64;
+            let mut buffer = vec![0_u8; file_transfer::FILE_CHUNK_BYTES];
             loop {
-                let read = file_transfer::read_file_chunk(&mut input, &mut buffer)?;
+                let (returned_input, returned_buffer, read_result) =
+                    tokio::task::spawn_blocking(move || {
+                        let res = file_transfer::read_file_chunk(&mut input, &mut buffer);
+                        (input, buffer, res)
+                    })
+                    .await
+                    .map_err(|err| anyhow!("read_file_chunk task failed: {err}"))?;
+                input = returned_input;
+                buffer = returned_buffer;
+                let read = read_result?;
                 if read == 0 {
                     break;
                 }
@@ -131,10 +200,16 @@ impl AppRuntime {
         source_peer_id: &str,
         transfer: FileTransferStart,
     ) -> Result<()> {
+        let local_id = self.local_id().await;
         if transfer.source_device_id != source_peer_id {
             bail!("file transfer source does not match websocket peer");
         }
-        if transfer.target_device_id != self.local_id().await {
+        if !validate_peer_envelope(
+            source_peer_id,
+            &transfer.source_device_id,
+            &transfer.target_device_id,
+            &local_id,
+        ) {
             return Ok(());
         }
         let settings = self.share_settings().await;
@@ -163,20 +238,31 @@ impl AppRuntime {
             .await
         {
             Some(directory) => directory,
-            None => tokio::task::spawn_blocking(crate::shell_drop::current_explorer_drop_dir)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(file_transfer::fallback_download_dir),
+            None => {
+                let shell_drop = self.inner.shell_drop.clone();
+                tokio::task::spawn_blocking(move || shell_drop.current_explorer_drop_dir())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(file_transfer::fallback_download_dir)
+            }
         };
         let transfer_id = transfer.transfer_id.clone();
         let total_bytes = transfer.files.iter().map(|file| file.size).sum::<u64>();
-        let incoming = match file_transfer::prepare_incoming_transfer(
-            source_peer_id.to_string(),
-            &transfer_id,
-            destination_dir,
-            &transfer.files,
-        ) {
+        let peer_for_prepare = source_peer_id.to_string();
+        let id_for_prepare = transfer_id.clone();
+        let files_for_prepare = transfer.files.clone();
+        let incoming = match tokio::task::spawn_blocking(move || {
+            file_transfer::prepare_incoming_transfer(
+                peer_for_prepare,
+                &id_for_prepare,
+                destination_dir,
+                &files_for_prepare,
+            )
+        })
+        .await
+        .unwrap_or_else(|err| Err(anyhow!("prepare_incoming_transfer panicked: {err}")))
+        {
             Ok(incoming) => incoming,
             Err(err) => {
                 self.record_transfer_activity(
@@ -202,12 +288,19 @@ impl AppRuntime {
         .await;
         let previous = self
             .inner
+            .transfers
             .incoming_file_transfers
             .lock()
             .await
-            .insert(transfer_id, incoming);
+            .insert(
+                transfer_id,
+                IncomingSlot {
+                    source_peer_id: source_peer_id.to_string(),
+                    transfer: Arc::new(std::sync::Mutex::new(incoming)),
+                },
+            );
         if let Some(previous) = previous {
-            file_transfer::cleanup_transfer(previous);
+            discard_incoming(vec![previous.transfer]).await;
         }
         Ok(())
     }
@@ -217,10 +310,16 @@ impl AppRuntime {
         source_peer_id: &str,
         chunk: FileTransferChunk,
     ) -> Result<()> {
+        let local_id = self.local_id().await;
         if chunk.source_device_id != source_peer_id {
             bail!("file transfer chunk source does not match websocket peer");
         }
-        if chunk.target_device_id != self.local_id().await {
+        if !validate_peer_envelope(
+            source_peer_id,
+            &chunk.source_device_id,
+            &chunk.target_device_id,
+            &local_id,
+        ) {
             return Ok(());
         }
 
@@ -232,40 +331,54 @@ impl AppRuntime {
         let data = BASE64_STANDARD
             .decode(chunk.data_base64.as_bytes())
             .context("invalid file transfer chunk base64")?;
-        let mut transfers = self.inner.incoming_file_transfers.lock().await;
-        let Some(transfer) = transfers.get_mut(&chunk.transfer_id) else {
-            return Ok(());
+        let transfer = {
+            let transfers = self.inner.transfers.incoming_file_transfers.lock().await;
+            match transfers.get(&chunk.transfer_id) {
+                Some(slot) if slot.source_peer_id == source_peer_id => slot.transfer.clone(),
+                Some(_) => bail!("file transfer chunk peer mismatch"),
+                None => return Ok(()),
+            }
         };
-        let result = if transfer.source_peer_id != source_peer_id {
-            Err(anyhow!("file transfer chunk peer mismatch"))
-        } else if let Some(file) = transfer.files.get_mut(&chunk.relative_path) {
-            file_transfer::append_chunk(file, chunk.offset, &data)
-        } else {
-            Err(anyhow!("file transfer chunk references an unknown file"))
-        };
-        let cleanup = if result.is_err() {
-            transfers.remove(&chunk.transfer_id)
-        } else {
-            None
-        };
-        drop(transfers);
-        if let Some(transfer) = cleanup {
-            let files = transfer.files.len();
-            file_transfer::cleanup_transfer(transfer);
-            let detail = result
-                .as_ref()
-                .err()
-                .map(|err| format!("{err:#}"))
-                .unwrap_or_default();
-            self.record_transfer_activity(
-                TransferDirection::Incoming,
-                source_peer_id,
-                files,
-                0,
-                TransferStatus::Failed,
-                Some(detail),
-            )
-            .await;
+        let rel_path = chunk.relative_path.clone();
+        let offset = chunk.offset;
+        // The clone moves into the task and is gone when it returns, so a
+        // failure below can unwrap the transfer without waiting on it.
+        let result = tokio::task::spawn_blocking(move || {
+            let mut transfer = transfer
+                .lock()
+                .map_err(|_| anyhow!("file transfer state is poisoned"))?;
+            match transfer.files.get_mut(&rel_path) {
+                Some(file) => file_transfer::append_chunk(file, offset, &data),
+                None => Err(anyhow!("file transfer chunk references an unknown file")),
+            }
+        })
+        .await
+        .unwrap_or_else(|err| Err(anyhow!("append_chunk task failed: {err}")));
+        if result.is_err() {
+            let removed = self
+                .inner
+                .transfers
+                .incoming_file_transfers
+                .lock()
+                .await
+                .remove(&chunk.transfer_id);
+            if let Some(slot) = removed {
+                let files = discard_incoming(vec![slot.transfer]).await;
+                let detail = result
+                    .as_ref()
+                    .err()
+                    .map(|err| format!("{err:#}"))
+                    .unwrap_or_default();
+                self.record_transfer_activity(
+                    TransferDirection::Incoming,
+                    source_peer_id,
+                    files,
+                    0,
+                    TransferStatus::Failed,
+                    Some(detail),
+                )
+                .await;
+            }
         }
         result
     }
@@ -275,30 +388,56 @@ impl AppRuntime {
         source_peer_id: &str,
         complete: FileTransferComplete,
     ) -> Result<()> {
+        let local_id = self.local_id().await;
         if complete.source_device_id != source_peer_id {
             bail!("file transfer completion source does not match websocket peer");
         }
-        if complete.target_device_id != self.local_id().await {
+        if !validate_peer_envelope(
+            source_peer_id,
+            &complete.source_device_id,
+            &complete.target_device_id,
+            &local_id,
+        ) {
             return Ok(());
         }
 
-        let transfer = self
-            .inner
-            .incoming_file_transfers
-            .lock()
-            .await
-            .remove(&complete.transfer_id);
-        let Some(transfer) = transfer else {
+        let slot = {
+            let mut transfers = self.inner.transfers.incoming_file_transfers.lock().await;
+            match transfers.get(&complete.transfer_id) {
+                // Only the sender may finish (or, by finishing, tear down) it.
+                Some(slot) if slot.source_peer_id != source_peer_id => {
+                    bail!("file transfer completion peer mismatch")
+                }
+                Some(_) => transfers.remove(&complete.transfer_id),
+                None => None,
+            }
+        };
+        let Some(slot) = slot else {
             return Ok(());
         };
-        let destination = transfer.destination_dir.clone();
-        let file_count = transfer.files.len();
-        let total_bytes = transfer
-            .files
-            .values()
-            .map(|file| file.expected_size)
-            .sum::<u64>();
-        match file_transfer::finish_transfer(transfer) {
+        let (destination, file_count, total_bytes, finish_result) =
+            tokio::task::spawn_blocking(move || {
+                let transfer = take_incoming(slot.transfer);
+                let destination = transfer.destination_dir.clone();
+                let file_count = transfer.files.len();
+                let total_bytes = transfer
+                    .files
+                    .values()
+                    .map(|file| file.expected_size)
+                    .sum::<u64>();
+                let res = file_transfer::finish_transfer(transfer);
+                (destination, file_count, total_bytes, res)
+            })
+            .await
+            .unwrap_or_else(|err| {
+                (
+                    std::path::PathBuf::new(),
+                    0,
+                    0,
+                    Err(anyhow!("finish_transfer task panicked: {err}")),
+                )
+            });
+        match finish_result {
             Ok(saved) => {
                 tracing::info!(
                     peer = %source_peer_id,
@@ -351,12 +490,7 @@ impl AppRuntime {
         // selection query can delay FileTransferStart by seconds). A peer
         // that never dropped during an active handoff still cannot start a
         // transfer.
-        if !self
-            .inner
-            .incoming_control_boundaries
-            .lock()
-            .await
-            .contains_key(peer_id)
+        if !self.has_incoming_control_boundary(peer_id).await
             && !self.has_recent_drop_grant(peer_id).await
         {
             return Some("no_active_control_handoff".to_string());
@@ -365,7 +499,7 @@ impl AppRuntime {
     }
 
     async fn has_recent_drop_grant(&self, peer_id: &str) -> bool {
-        let mut grants = self.inner.recent_drop_grants.lock().await;
+        let mut grants = self.inner.transfers.recent_drop_grants.lock().await;
         let now = now_epoch_ms();
         grants.retain(|_, expires_at_ms| *expires_at_ms >= now);
         grants.contains_key(peer_id)

@@ -11,5 +11,5 @@ pub mod shell_drop;
 pub mod types;
 pub mod util;
 
-pub use agent::{AppRuntime, ClipboardNotification};
+pub use agent::AppRuntime;
 pub use service::{launch_embedded_agent, LaunchOptions, RunningAgent};

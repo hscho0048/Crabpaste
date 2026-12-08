@@ -15,6 +15,9 @@ pub struct AppConfig {
     pub listen_port: u16,
     pub poll_interval_ms: u64,
     pub allow_images: bool,
+    /// Scales mouse motion sent to a peer, in percent (100 = 1:1).
+    #[serde(default = "default_mouse_speed_percent")]
+    pub mouse_speed_percent: u32,
     #[serde(default)]
     pub share_settings: ShareSettings,
     #[serde(default)]
@@ -68,7 +71,6 @@ pub fn load_or_create_state() -> Result<(AppPaths, PersistedState)> {
             state.config.screen_layouts_updated_at_epoch_s =
                 state.updated_at_epoch_s.max(state.created_at_epoch_s);
         }
-        state.updated_at_epoch_s = now_epoch_s();
         return Ok((paths, state));
     }
 
@@ -80,9 +82,25 @@ pub fn load_or_create_state() -> Result<(AppPaths, PersistedState)> {
 pub fn save_state(paths: &AppPaths, state: &PersistedState) -> Result<()> {
     ensure_root_dir(&paths.root)?;
     let json = serde_json::to_string_pretty(state)?;
-    fs::write(&paths.state_file, json)
-        .with_context(|| format!("failed to write {}", paths.state_file.display()))?;
+    let temp_path = paths.root.join(format!(".state-{}.tmp", Uuid::new_v4()));
+    fs::write(&temp_path, json)
+        .with_context(|| format!("failed to write {}", temp_path.display()))?;
+    if let Err(err) = fs::rename(&temp_path, &paths.state_file) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to replace {} atomically",
+                paths.state_file.display()
+            )
+        });
+    }
     Ok(())
+}
+
+pub const MOUSE_SPEED_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 25..=300;
+
+fn default_mouse_speed_percent() -> u32 {
+    100
 }
 
 pub fn default_state() -> PersistedState {
@@ -103,6 +121,7 @@ pub fn default_state() -> PersistedState {
             listen_port: 45811,
             poll_interval_ms: 600,
             allow_images: true,
+            mouse_speed_percent: default_mouse_speed_percent(),
             share_settings: ShareSettings::default(),
             share_settings_updated_at_epoch_s: now,
             screen_layouts: Vec::new(),

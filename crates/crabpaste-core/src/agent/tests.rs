@@ -1,52 +1,129 @@
-use super::file_drag::file_drag_ready_for_candidate;
-use super::*;
+use super::control_handoff::{return_boundary_for_incoming_mouse, RETURN_CURSOR_INSET_PX};
+use super::file_drag::{file_drag_ready_for_candidate, FILE_DRAG_MIN_DISTANCE_PX};
+use super::input_control::{CLAIM_MOTION_THRESHOLD_PX, MOUSE_MOVE_THROTTLE_MS};
+use super::AppRuntime;
 use crate::clipboard::{ClipboardCommand, ClipboardWorkerHandle};
-use crate::config::{AppConfig, AppPaths};
-use crate::input::{InputModifiers, MousePosition};
+use crate::config::{AppConfig, AppPaths, PersistedState};
+use crate::file_transfer;
+use crate::input::{CapturedInput, InputBackend, InputModifiers, MousePosition, ScreenBounds};
+use crate::shell_drop::{DropTarget, ShellDropBackend};
+use crate::types::{
+    ControlState, FileTransferChunk, FileTransferFile, FileTransferStart, InputEvent, InputPacket,
+    InputPlatformDebug, InputShareMode, PreferenceUpdate, ScreenPosition, ShareSettings,
+    TransferDirection, TransferStatus, TrustedPeer, WsEnvelope,
+};
+use crate::util::{now_epoch_ms, now_epoch_s};
+use anyhow::Result;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 const LOCAL_ID: &str = "local-device";
 const PEER_ID: &str = "peer-device";
 const SECOND_PEER_ID: &str = "second-peer-device";
+const TEST_SCREEN_BOUNDS: ScreenBounds = ScreenBounds {
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+};
 
-fn test_runtime(input_mode: InputShareMode) -> AppRuntime {
-    let (apply_tx, _apply_rx) = std::sync::mpsc::channel::<ClipboardCommand>();
-    AppRuntime::new(
-        AppPaths {
-            root: PathBuf::from("target/test-state"),
-            state_file: PathBuf::from("target/test-state/state.json"),
-        },
-        PersistedState {
-            config: AppConfig {
-                device_id: LOCAL_ID.to_string(),
-                device_name: "local".to_string(),
-                listen_addr: "127.0.0.1".to_string(),
-                listen_port: 45811,
-                poll_interval_ms: 600,
-                allow_images: true,
-                share_settings: ShareSettings {
-                    share_clipboard: false,
-                    share_keyboard: true,
-                    share_mouse: true,
-                    input_mode,
-                    pause_all: false,
-                },
-                share_settings_updated_at_epoch_s: 1,
-                screen_layouts: Vec::new(),
-                screen_layouts_updated_at_epoch_s: 1,
+#[derive(Default)]
+struct MockInputBackend {
+    injected: std::sync::Mutex<Vec<InputEvent>>,
+    cursor: std::sync::Mutex<MousePosition>,
+}
+
+impl InputBackend for MockInputBackend {
+    fn set_remote_control_enabled(&self, _enabled: bool) {}
+    fn set_input_blocking(&self, _keyboard: bool, _mouse: bool) {}
+    fn inject_event(&self, event: &InputEvent) -> Result<()> {
+        self.injected.lock().unwrap().push(event.clone());
+        Ok(())
+    }
+    fn screen_bounds(&self) -> Option<ScreenBounds> {
+        Some(TEST_SCREEN_BOUNDS)
+    }
+    fn current_mouse_position(&self) -> Option<MousePosition> {
+        Some(*self.cursor.lock().unwrap())
+    }
+    fn set_mouse_position(&self, position: MousePosition) -> bool {
+        *self.cursor.lock().unwrap() = position;
+        true
+    }
+    fn debug_snapshot(&self) -> InputPlatformDebug {
+        InputPlatformDebug::default()
+    }
+}
+
+#[derive(Default)]
+struct MockShellDropBackend;
+
+impl ShellDropBackend for MockShellDropBackend {
+    fn sample_drop_target(&self) -> Option<DropTarget> {
+        None
+    }
+    fn resolve_drop_dir(&self, _target: DropTarget) -> Option<PathBuf> {
+        None
+    }
+    fn current_explorer_drop_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    fn selected_explorer_files(&self) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("crabpaste-{prefix}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct TestHarness {
+    runtime: AppRuntime,
+    input: Arc<MockInputBackend>,
+    _temp_dir: TempDir,
+}
+
+impl TestHarness {
+    fn new(input_mode: InputShareMode) -> Self {
+        let temp_dir = TempDir::new("agent-test");
+        let (apply_tx, _apply_rx) = std::sync::mpsc::channel::<ClipboardCommand>();
+        let input = Arc::new(MockInputBackend::default());
+        let runtime = AppRuntime::with_backends(
+            AppPaths {
+                root: temp_dir.path().to_path_buf(),
+                state_file: temp_dir.path().join("state.json"),
             },
-            trusted_peers: vec![
-                TrustedPeer {
-                    device_id: PEER_ID.to_string(),
-                    device_name: "peer".to_string(),
-                    port: 45811,
-                    supports_images: true,
-                    host_hint: None,
-                    outbound_token: "outbound-token".to_string(),
-                    expected_inbound_token: "inbound-token".to_string(),
-                    paired_at_epoch_s: 1,
+            PersistedState {
+                config: AppConfig {
+                    device_id: LOCAL_ID.to_string(),
+                    device_name: "local".to_string(),
+                    listen_addr: "127.0.0.1".to_string(),
+                    listen_port: 45811,
+                    poll_interval_ms: 600,
+                    allow_images: true,
+                    mouse_speed_percent: 100,
                     share_settings: ShareSettings {
                         share_clipboard: false,
                         share_keyboard: true,
@@ -54,30 +131,73 @@ fn test_runtime(input_mode: InputShareMode) -> AppRuntime {
                         input_mode,
                         pause_all: false,
                     },
+                    share_settings_updated_at_epoch_s: 1,
+                    screen_layouts: Vec::new(),
+                    screen_layouts_updated_at_epoch_s: 1,
                 },
-                TrustedPeer {
-                    device_id: SECOND_PEER_ID.to_string(),
-                    device_name: "peer-two".to_string(),
-                    port: 45811,
-                    supports_images: true,
-                    host_hint: None,
-                    outbound_token: "second-outbound-token".to_string(),
-                    expected_inbound_token: "second-inbound-token".to_string(),
-                    paired_at_epoch_s: 1,
-                    share_settings: ShareSettings {
-                        share_clipboard: false,
-                        share_keyboard: true,
-                        share_mouse: true,
-                        input_mode,
-                        pause_all: false,
+                trusted_peers: vec![
+                    TrustedPeer {
+                        device_id: PEER_ID.to_string(),
+                        device_name: "peer".to_string(),
+                        port: 45811,
+                        supports_images: true,
+                        host_hint: None,
+                        outbound_token: "outbound-token".to_string(),
+                        expected_inbound_token: "inbound-token".to_string(),
+                        paired_at_epoch_s: 1,
+                        share_settings: ShareSettings {
+                            share_clipboard: false,
+                            share_keyboard: true,
+                            share_mouse: true,
+                            input_mode,
+                            pause_all: false,
+                        },
                     },
-                },
-            ],
-            created_at_epoch_s: 1,
-            updated_at_epoch_s: 1,
-        },
-        ClipboardWorkerHandle { apply_tx },
-    )
+                    TrustedPeer {
+                        device_id: SECOND_PEER_ID.to_string(),
+                        device_name: "peer-two".to_string(),
+                        port: 45811,
+                        supports_images: true,
+                        host_hint: None,
+                        outbound_token: "second-outbound-token".to_string(),
+                        expected_inbound_token: "second-inbound-token".to_string(),
+                        paired_at_epoch_s: 1,
+                        share_settings: ShareSettings {
+                            share_clipboard: false,
+                            share_keyboard: true,
+                            share_mouse: true,
+                            input_mode,
+                            pause_all: false,
+                        },
+                    },
+                ],
+                created_at_epoch_s: 1,
+                updated_at_epoch_s: 1,
+            },
+            ClipboardWorkerHandle { apply_tx },
+            input.clone(),
+            Arc::new(MockShellDropBackend),
+        );
+        Self {
+            runtime,
+            input,
+            _temp_dir: temp_dir,
+        }
+    }
+}
+
+/// The harness (and its TempDir) lives as long as the runtime; dropping it
+/// early let `save_snapshot` recreate the deleted directory and leak it.
+fn test_runtime(input_mode: InputShareMode) -> TestHarness {
+    TestHarness::new(input_mode)
+}
+
+impl std::ops::Deref for TestHarness {
+    type Target = AppRuntime;
+
+    fn deref(&self) -> &AppRuntime {
+        &self.runtime
+    }
 }
 
 fn captured_mouse_move() -> CapturedInput {
@@ -112,12 +232,7 @@ fn captured_key(event: InputEvent, swallowed: bool) -> CapturedInput {
 }
 
 fn captured_mouse_at_boundary(boundary: ScreenPosition) -> CapturedInput {
-    let bounds = crate::input::screen_bounds().unwrap_or(crate::input::ScreenBounds {
-        x: 0,
-        y: 0,
-        width: 100,
-        height: 100,
-    });
+    let bounds = TEST_SCREEN_BOUNDS;
     let right = bounds.x + bounds.width.saturating_sub(1);
     let bottom = bounds.y + bounds.height.saturating_sub(1);
     let position = match boundary {
@@ -228,7 +343,8 @@ async fn throttled_mouse_move_flushes_pending_delta() {
             client_id: PEER_ID.to_string(),
         })
         .await;
-    *runtime.inner.last_mouse_sent_at_ms.lock().await = now_epoch_ms();
+    let now = now_epoch_ms();
+    runtime.set_last_mouse_sent_at_ms_for_test(now).await;
 
     runtime
         .handle_local_input_captured(captured_mouse_move())
@@ -240,64 +356,31 @@ async fn throttled_mouse_move_flushes_pending_delta() {
 }
 
 #[tokio::test]
-async fn file_transfer_start_without_control_handoff_is_ignored() {
-    let runtime = test_runtime(InputShareMode::Full);
-
-    runtime
-        .handle_file_transfer_start(PEER_ID, file_transfer_start())
-        .await
-        .unwrap();
-
-    assert!(runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .is_empty());
-}
-
-#[tokio::test]
 async fn file_transfer_start_when_mouse_receive_disabled_is_ignored() {
     let runtime = test_runtime(InputShareMode::KeyboardOnly);
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
 
     runtime
         .handle_file_transfer_start(PEER_ID, file_transfer_start())
         .await
         .unwrap();
 
-    assert!(runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .is_empty());
+    assert!(runtime.incoming_transfers_empty_for_test().await);
 }
 
 #[tokio::test]
 async fn transfer_start_uses_pending_drop_destination() {
     let runtime = test_runtime(InputShareMode::Full);
+    let drop_dir = TempDir::new("drop-dest");
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
-    let destination = PathBuf::from("target")
-        .join("test-drop")
-        .join(uuid::Uuid::new_v4().to_string());
-    runtime.inner.file_drop_destinations.lock().await.insert(
-        PEER_ID.to_string(),
-        PendingDropDestination {
-            directory: destination.clone(),
-            expires_at_ms: now_epoch_ms() + 10_000,
-        },
-    );
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
+    let destination = drop_dir.path().to_path_buf();
+    runtime
+        .insert_drop_destination_for_test(PEER_ID, destination.clone(), now_epoch_ms() + 10_000)
+        .await;
 
     let start = file_transfer_start();
     let transfer_id = start.transfer_id.clone();
@@ -306,19 +389,17 @@ async fn transfer_start_uses_pending_drop_destination() {
         .await
         .unwrap();
 
-    let transfers = runtime.inner.incoming_file_transfers.lock().await;
     assert_eq!(
-        transfers.get(&transfer_id).unwrap().destination_dir,
-        destination
+        runtime.incoming_transfer_dest_for_test(&transfer_id).await,
+        Some(destination)
     );
 }
 
 #[tokio::test]
 async fn unregister_connection_removes_pending_file_transfer_temps() {
     let runtime = test_runtime(InputShareMode::Full);
-    let destination = PathBuf::from("target")
-        .join("test-drop")
-        .join(uuid::Uuid::new_v4().to_string());
+    let drop_dir = TempDir::new("drop-cleanup");
+    let destination = drop_dir.path().to_path_buf();
     let transfer = file_transfer::prepare_incoming_transfer(
         PEER_ID.to_string(),
         "transfer",
@@ -332,11 +413,8 @@ async fn unregister_connection_removes_pending_file_transfer_temps() {
     let temp_path = transfer.files.values().next().unwrap().temp_path.clone();
     fs::write(&temp_path, b"x").unwrap();
     runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .insert("transfer".to_string(), transfer);
+        .insert_incoming_transfer_for_test("transfer", transfer)
+        .await;
 
     runtime.unregister_connection(PEER_ID).await;
 
@@ -349,24 +427,24 @@ async fn file_drag_candidate_requires_minimum_motion() {
     runtime.start_file_drag_gesture().await;
     runtime.track_file_drag_motion(3, 4).await;
     {
-        let state = runtime.inner.file_drag_state.lock().await;
+        let state = runtime.file_drag_state_for_test().await;
         assert!(!file_drag_ready_for_candidate(&state));
     }
 
     runtime.track_file_drag_motion(1, 0).await;
 
-    let state = runtime.inner.file_drag_state.lock().await;
+    let state = runtime.file_drag_state_for_test().await;
     assert!(file_drag_ready_for_candidate(&state));
 }
 
 // Builds a real on-disk file and its OutboundFile metadata so the streaming
 // send path (which opens source_path) can actually run in a test.
-fn outbound_temp_file(name: &str, contents: &[u8]) -> crate::file_transfer::OutboundFile {
-    let dir = PathBuf::from("target")
-        .join("test-drag")
-        .join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir_all(&dir).unwrap();
-    let source_path = dir.join(name);
+fn outbound_temp_file(
+    dir: &TempDir,
+    name: &str,
+    contents: &[u8],
+) -> crate::file_transfer::OutboundFile {
+    let source_path = dir.path().join(name);
     fs::write(&source_path, contents).unwrap();
     crate::file_transfer::OutboundFile {
         source_path,
@@ -396,7 +474,7 @@ async fn file_drag_latches_target_before_selection_query_finishes() {
     let runtime = test_runtime(InputShareMode::Full);
     let gesture_id = begin_drag_query(&runtime, PEER_ID).await;
 
-    let state = runtime.inner.file_drag_state.lock().await;
+    let state = runtime.file_drag_state_for_test().await;
     assert!(state.query_in_flight);
     assert_eq!(state.target_peer_id.as_deref(), Some(PEER_ID));
     assert_eq!(state.gesture_id, gesture_id);
@@ -415,7 +493,7 @@ async fn file_drag_finish_waits_for_slow_selection_query() {
 
     runtime.finish_file_drag_gesture(PEER_ID).await;
     {
-        let state = runtime.inner.file_drag_state.lock().await;
+        let state = runtime.file_drag_state_for_test().await;
         assert_eq!(state.finish_requested_peer_id.as_deref(), Some(PEER_ID));
     }
     assert!(
@@ -423,11 +501,12 @@ async fn file_drag_finish_waits_for_slow_selection_query() {
         "no transfer before the query resolves"
     );
 
+    let temp_dir = TempDir::new("drag-wait");
     runtime
         .complete_file_drag_candidate(
             gesture_id,
             PEER_ID.to_string(),
-            Ok(vec![outbound_temp_file("report.txt", b"hello")]),
+            Ok(vec![outbound_temp_file(&temp_dir, "report.txt", b"hello")]),
         )
         .await;
 
@@ -448,15 +527,16 @@ async fn late_selection_result_after_new_drag_is_ignored() {
     // A new drag supersedes the first (bumps gesture_id).
     runtime.start_file_drag_gesture().await;
 
+    let temp_dir = TempDir::new("drag-stale");
     runtime
         .complete_file_drag_candidate(
             stale_gesture,
             PEER_ID.to_string(),
-            Ok(vec![outbound_temp_file("stale.txt", b"stale")]),
+            Ok(vec![outbound_temp_file(&temp_dir, "stale.txt", b"stale")]),
         )
         .await;
 
-    let state = runtime.inner.file_drag_state.lock().await;
+    let state = runtime.file_drag_state_for_test().await;
     assert!(
         state.files.is_empty(),
         "stale files must not leak into the new gesture"
@@ -479,7 +559,7 @@ async fn file_drag_empty_selection_clears_pending_finish_without_transfer() {
         .await;
 
     {
-        let state = runtime.inner.file_drag_state.lock().await;
+        let state = runtime.file_drag_state_for_test().await;
         assert_eq!(state.finish_requested_peer_id, None);
         assert_eq!(state.target_peer_id, None);
         assert!(state.files.is_empty());
@@ -491,33 +571,18 @@ async fn file_drag_empty_selection_clears_pending_finish_without_transfer() {
 }
 
 #[tokio::test]
-async fn file_transfer_start_after_mouse_up_still_requires_active_handoff() {
-    // Receiver-side safety gate is unchanged: a FileTransferStart from a peer
-    // that does not currently hold incoming mouse control is ignored.
-    let runtime = test_runtime(InputShareMode::Full);
-
-    runtime
-        .handle_file_transfer_start(PEER_ID, file_transfer_start())
-        .await
-        .unwrap();
-
-    assert!(runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .is_empty());
-}
-
-#[tokio::test]
 async fn sender_records_activity_when_drag_transfer_starts() {
     // A successful drag send records an outgoing transfer activity entry.
     let runtime = test_runtime(InputShareMode::Full);
+    let temp_dir = TempDir::new("drag-activity");
     let (tx, mut rx) = mpsc::channel(64);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
 
     runtime
-        .deliver_dragged_files(PEER_ID, vec![outbound_temp_file("report.txt", b"hi")])
+        .deliver_dragged_files(
+            PEER_ID,
+            vec![outbound_temp_file(&temp_dir, "report.txt", b"hi")],
+        )
         .await;
 
     let activity = runtime.transfer_activity().await;
@@ -542,31 +607,21 @@ async fn transfer_start_accepted_within_drop_grace_after_boundary_return() {
     // transfer acceptable within the TTL.
     let runtime = test_runtime(InputShareMode::Full);
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
     // Same helper path the verified drop flow uses; requires the boundary.
     assert!(runtime.grant_recent_drop(PEER_ID).await);
     // Boundary returns before the delayed FileTransferStart arrives.
-    runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .remove(PEER_ID);
+    runtime.remove_incoming_control_boundary(PEER_ID).await;
     // Pre-set a drop destination so the fallback shell lookup is skipped.
-    let destination = PathBuf::from("target")
-        .join("test-drop")
-        .join(uuid::Uuid::new_v4().to_string());
-    runtime.inner.file_drop_destinations.lock().await.insert(
-        PEER_ID.to_string(),
-        PendingDropDestination {
-            directory: destination,
-            expires_at_ms: now_epoch_ms() + 10_000,
-        },
-    );
+    let drop_dir = TempDir::new("drop-grace");
+    runtime
+        .insert_drop_destination_for_test(
+            PEER_ID,
+            drop_dir.path().to_path_buf(),
+            now_epoch_ms() + 10_000,
+        )
+        .await;
 
     let start = file_transfer_start();
     let transfer_id = start.transfer_id.clone();
@@ -575,12 +630,7 @@ async fn transfer_start_accepted_within_drop_grace_after_boundary_return() {
         .await
         .unwrap();
 
-    assert!(runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .contains_key(&transfer_id));
+    assert!(runtime.has_incoming_transfer_for_test(&transfer_id).await);
 }
 
 #[tokio::test]
@@ -589,7 +639,7 @@ async fn drop_grant_requires_active_handoff() {
     // control — the unsolicited-transfer rule cannot be bypassed.
     let runtime = test_runtime(InputShareMode::Full);
     assert!(!runtime.grant_recent_drop(PEER_ID).await);
-    assert!(runtime.inner.recent_drop_grants.lock().await.is_empty());
+    assert!(runtime.recent_drop_grants_empty_for_test().await);
 }
 
 #[tokio::test]
@@ -597,33 +647,26 @@ async fn transfer_start_rejected_after_drop_grace_expires() {
     // An expired grant must not admit a transfer.
     let runtime = test_runtime(InputShareMode::Full);
     runtime
-        .inner
-        .recent_drop_grants
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), now_epoch_ms().saturating_sub(1));
+        .insert_drop_grant_for_test(PEER_ID, now_epoch_ms().saturating_sub(1))
+        .await;
 
     runtime
         .handle_file_transfer_start(PEER_ID, file_transfer_start())
         .await
         .unwrap();
 
-    assert!(runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .is_empty());
+    assert!(runtime.incoming_transfers_empty_for_test().await);
     assert!(
-        runtime.inner.recent_drop_grants.lock().await.is_empty(),
+        runtime.recent_drop_grants_empty_for_test().await,
         "expired grants are purged during the gate check"
     );
 }
 
 #[tokio::test]
 async fn transfer_start_rejected_without_any_drop_grant() {
-    // Security pin: no active boundary and no recent drop grant means a
-    // FileTransferStart is unsolicited and must be ignored entirely.
+    // Security pin: no active boundary (even right after a mouse-up) and no
+    // recent drop grant means a FileTransferStart is unsolicited and must be
+    // ignored entirely.
     let runtime = test_runtime(InputShareMode::Full);
 
     runtime
@@ -631,12 +674,7 @@ async fn transfer_start_rejected_without_any_drop_grant() {
         .await
         .unwrap();
 
-    assert!(runtime
-        .inner
-        .incoming_file_transfers
-        .lock()
-        .await
-        .is_empty());
+    assert!(runtime.incoming_transfers_empty_for_test().await);
 }
 
 #[tokio::test]
@@ -717,43 +755,30 @@ async fn remote_mouse_without_handoff_is_dropped() {
 }
 
 #[tokio::test]
-async fn keyboard_from_non_mouse_peer_accepted_when_destination_local() {
-    // ACTIVE MOUSE LOCATION = KEYBOARD DESTINATION for ALL keyboards: the
-    // active mouse (SECOND_PEER's) is on THIS machine, so keyboard from ANY
-    // trusted peer must be accepted here, even though that peer does not
-    // own the incoming mouse.
-    let runtime = test_runtime(InputShareMode::Full);
-    runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(SECOND_PEER_ID.to_string(), ScreenPosition::Center);
+async fn keyboard_accepted_when_destination_local_across_handoff_states() {
+    // ACTIVE MOUSE LOCATION = KEYBOARD DESTINATION for ALL keyboards:
+    // whether idle, another peer holds the mouse, or this peer holds it,
+    // incoming keyboard from a trusted peer is accepted and injected locally.
+    for handoff_owner in [None, Some(PEER_ID), Some(SECOND_PEER_ID)] {
+        let harness = TestHarness::new(InputShareMode::Full);
+        if let Some(owner) = handoff_owner {
+            harness
+                .runtime
+                .set_incoming_control_boundary(owner, ScreenPosition::Center)
+                .await;
+        }
 
-    runtime
-        .handle_received_input(PEER_ID, input_packet(key_down(), 1))
-        .await
-        .ok();
+        harness
+            .runtime
+            .handle_received_input(PEER_ID, input_packet(key_down(), 1))
+            .await
+            .unwrap();
 
-    let debug = runtime.input_debug_snapshot().await;
-    assert_eq!(debug.counters.remote_keyboard_dropped, 0);
-    assert_eq!(debug.counters.remote_keyboard_received, 1);
-}
-
-#[tokio::test]
-async fn keyboard_accepted_when_idle_and_destination_local() {
-    // With no control relationship the machine is its own destination
-    // (local-safe): a trusted peer routing its keyboard here is accepted.
-    let runtime = test_runtime(InputShareMode::Full);
-
-    runtime
-        .handle_received_input(PEER_ID, input_packet(key_down(), 1))
-        .await
-        .ok();
-
-    let debug = runtime.input_debug_snapshot().await;
-    assert_eq!(debug.counters.remote_keyboard_dropped, 0);
-    assert_eq!(debug.counters.remote_keyboard_received, 1);
+        let debug = harness.runtime.input_debug_snapshot().await;
+        assert_eq!(debug.counters.remote_keyboard_dropped, 0);
+        assert_eq!(debug.counters.remote_keyboard_received, 1);
+        assert_eq!(harness.input.injected.lock().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -778,32 +803,6 @@ async fn keyboard_rejected_when_destination_elsewhere() {
     let debug = runtime.input_debug_snapshot().await;
     assert_eq!(debug.counters.remote_keyboard_dropped, 1);
     assert_eq!(debug.counters.remote_keyboard_injected, 0);
-}
-
-#[tokio::test]
-async fn remote_input_with_handoff_is_injected() {
-    // Mouse ownership IS the keyboard grant: there is no separate
-    // keyboard-only handoff, so a mouse boundary alone is sufficient.
-    let runtime = test_runtime(InputShareMode::Full);
-    runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
-
-    runtime
-        .handle_received_input(PEER_ID, input_packet(key_down(), 1))
-        .await
-        .ok();
-
-    let debug = runtime.input_debug_snapshot().await;
-    assert_eq!(debug.counters.remote_keyboard_dropped, 0);
-    assert_eq!(debug.counters.remote_keyboard_received, 1);
-    assert_eq!(
-        debug.counters.remote_keyboard_injected + debug.counters.remote_keyboard_inject_failed,
-        1
-    );
 }
 
 #[tokio::test]
@@ -924,11 +923,8 @@ async fn changing_control_target_cancels_previous_peer_before_new_activation() {
 async fn control_status_reports_incoming_controller() {
     let runtime = test_runtime(InputShareMode::Full);
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Center)
+        .await;
 
     let status = runtime.control_status().await;
     assert!(matches!(
@@ -950,22 +946,14 @@ async fn return_local_sends_cancel_and_clears_incoming_controller() {
         .await;
     runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Center)
+        .await;
 
     runtime.return_control_to_local().await.unwrap();
 
     assert_eq!(runtime.current_remote_client().await, None);
     assert_eq!(runtime.current_keyboard_target().await, None);
-    assert!(!runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(!runtime.has_incoming_control_boundary(PEER_ID).await);
 
     let mut saw_cancel = false;
     let mut saw_return = false;
@@ -1004,23 +992,15 @@ async fn local_trackpad_move_inside_screen_keeps_incoming_controller() {
     let (tx, mut rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
 
     runtime
         .handle_local_input_captured(captured_mouse_move())
         .await;
 
     assert_eq!(runtime.current_keyboard_target().await, None);
-    assert!(runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(runtime.has_incoming_control_boundary(PEER_ID).await);
     assert!(rx.try_recv().is_err());
 
     let debug = runtime.input_debug_snapshot().await;
@@ -1039,22 +1019,14 @@ async fn local_mouse_takeover_makes_this_machine_the_destination() {
     let (tx, mut rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
 
     runtime
         .handle_local_input_captured(captured_mouse_at_boundary(ScreenPosition::Left))
         .await;
 
-    assert!(!runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(!runtime.has_incoming_control_boundary(PEER_ID).await);
     assert!(matches!(
         rx.try_recv(),
         Ok(WsEnvelope::ControlReturn {
@@ -1098,12 +1070,7 @@ async fn control_return_clears_keyboard_only_focus() {
 
     assert_eq!(runtime.current_keyboard_target().await, None);
     assert_eq!(runtime.current_remote_client().await, None);
-    assert!(!runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(!runtime.has_incoming_control_boundary(PEER_ID).await);
 }
 
 #[tokio::test]
@@ -1180,11 +1147,8 @@ async fn boundary_return_routes_local_keyboard_to_departing_peer() {
     let (tx, mut rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
 
     runtime
         .finish_boundary_return(PEER_ID, ScreenPosition::Right)
@@ -1197,12 +1161,7 @@ async fn boundary_return_routes_local_keyboard_to_departing_peer() {
             ..
         }) if destination_device_id == PEER_ID
     ));
-    assert!(!runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(!runtime.has_incoming_control_boundary(PEER_ID).await);
     assert_eq!(
         runtime.current_keyboard_target().await.as_deref(),
         Some(PEER_ID)
@@ -1266,12 +1225,7 @@ async fn handoff_clears_outgoing_control_even_while_actively_routing_elsewhere()
 
     assert_eq!(runtime.current_remote_client().await, None);
     assert_eq!(runtime.current_keyboard_target().await, None);
-    assert!(runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(runtime.has_incoming_control_boundary(PEER_ID).await);
 }
 
 #[tokio::test]
@@ -1284,11 +1238,8 @@ async fn incoming_mouse_does_not_reroute_local_keyboard() {
     let (tx, mut rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Center)
+        .await;
 
     runtime
         .handle_received_input(
@@ -1318,11 +1269,8 @@ async fn taking_control_returns_incoming_controller_first() {
     let (tx, mut rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
 
     let task_runtime = runtime.clone();
     let task = tokio::spawn(async move { task_runtime.set_control_target(PEER_ID).await });
@@ -1352,12 +1300,7 @@ async fn taking_control_returns_incoming_controller_first() {
         .unwrap();
     task.await.unwrap().unwrap();
 
-    assert!(runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .is_empty());
+    assert!(!runtime.has_any_incoming_control().await);
     assert_eq!(
         runtime.current_remote_client().await.as_deref(),
         Some(PEER_ID)
@@ -1377,11 +1320,8 @@ async fn keyboard_rejected_while_controlling_remote() {
     let (tx, _rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Center)
+        .await;
     runtime
         .set_control_state(ControlState::Remote {
             client_id: PEER_ID.to_string(),
@@ -1427,11 +1367,8 @@ async fn boundary_target_takes_keyboard_even_when_peer_typed_here() {
     let (tx, mut rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Left);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Left)
+        .await;
 
     let task_runtime = runtime.clone();
     let task = tokio::spawn(async move { task_runtime.set_control_target(PEER_ID).await });
@@ -1461,23 +1398,15 @@ async fn boundary_target_takes_keyboard_even_when_peer_typed_here() {
         runtime.current_keyboard_target().await.as_deref(),
         Some(PEER_ID)
     );
-    assert!(!runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .contains_key(PEER_ID));
+    assert!(!runtime.has_incoming_control_boundary(PEER_ID).await);
 }
 
 #[tokio::test]
 async fn reconnect_resets_input_sequence_tracking() {
     let runtime = test_runtime(InputShareMode::Full);
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Center)
+        .await;
 
     runtime
         .handle_received_input(PEER_ID, input_packet(key_down(), 50))
@@ -1494,11 +1423,8 @@ async fn reconnect_resets_input_sequence_tracking() {
     let (tx, _rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     runtime
-        .inner
-        .incoming_control_boundaries
-        .lock()
-        .await
-        .insert(PEER_ID.to_string(), ScreenPosition::Center);
+        .set_incoming_control_boundary(PEER_ID, ScreenPosition::Center)
+        .await;
     runtime
         .handle_received_input(PEER_ID, input_packet(key_down(), 1))
         .await
@@ -1554,7 +1480,7 @@ async fn full_peer_queue_coalesces_mouse_move_without_blocking() {
         runtime.current_remote_client().await.as_deref(),
         Some(PEER_ID)
     );
-    assert_eq!(*runtime.inner.pending_mouse_delta.lock().await, (4, 0));
+    assert_eq!(runtime.pending_mouse_delta_for_test().await, (4.0, 0.0));
 }
 
 #[tokio::test]
@@ -1587,23 +1513,13 @@ async fn full_peer_queue_key_event_fails_fast_and_clears_target() {
     runtime
         .handle_local_input_captured(captured_key(key_up(), true))
         .await;
-    assert!(runtime
-        .inner
-        .locally_reinjected_keys
-        .lock()
-        .await
-        .is_empty());
+    assert!(runtime.locally_reinjected_keys_empty_for_test().await);
 }
 
 #[test]
 fn incoming_mouse_return_detects_outward_motion_near_entry_edge() {
-    let bounds = crate::input::screen_bounds().unwrap_or(crate::input::ScreenBounds {
-        x: 0,
-        y: 0,
-        width: 1920,
-        height: 1080,
-    });
-    let right = bounds.x + bounds.width.saturating_sub(1);
+    let bounds = TEST_SCREEN_BOUNDS;
+    let right = bounds.right();
     let position = MousePosition {
         x: right.saturating_sub(RETURN_CURSOR_INSET_PX),
         y: bounds.y + bounds.height.saturating_sub(1) / 2,
@@ -1611,6 +1527,7 @@ fn incoming_mouse_return_detects_outward_motion_near_entry_edge() {
 
     assert_eq!(
         return_boundary_for_incoming_mouse(
+            bounds,
             position,
             &InputEvent::MouseMove { dx: 1, dy: 0 },
             ScreenPosition::Left,
@@ -1621,13 +1538,8 @@ fn incoming_mouse_return_detects_outward_motion_near_entry_edge() {
 
 #[test]
 fn incoming_mouse_return_ignores_inward_motion_near_entry_edge() {
-    let bounds = crate::input::screen_bounds().unwrap_or(crate::input::ScreenBounds {
-        x: 0,
-        y: 0,
-        width: 1920,
-        height: 1080,
-    });
-    let right = bounds.x + bounds.width.saturating_sub(1);
+    let bounds = TEST_SCREEN_BOUNDS;
+    let right = bounds.right();
     let position = MousePosition {
         x: right.saturating_sub(RETURN_CURSOR_INSET_PX),
         y: bounds.y + bounds.height.saturating_sub(1) / 2,
@@ -1635,6 +1547,7 @@ fn incoming_mouse_return_ignores_inward_motion_near_entry_edge() {
 
     assert_eq!(
         return_boundary_for_incoming_mouse(
+            bounds,
             position,
             &InputEvent::MouseMove { dx: -1, dy: 0 },
             ScreenPosition::Left,
@@ -1719,7 +1632,9 @@ async fn concurrent_claims_converge_on_one_destination() {
 
     // ...and the peer, holding its own (epoch, "peer-device"), rejects ours.
     let peer_side = test_runtime(InputShareMode::Full);
-    *peer_side.inner.keyboard_epoch.lock().await = (local_epoch, PEER_ID.to_string());
+    peer_side
+        .set_keyboard_epoch_for_test(local_epoch, PEER_ID)
+        .await;
     assert!(
         !peer_side
             .observe_keyboard_epoch(local_epoch, LOCAL_ID)
@@ -1750,7 +1665,9 @@ async fn restarted_side_claim_wins_after_hello() {
         panic!("claim must be sent");
     };
     let peer_side = test_runtime(InputShareMode::Full);
-    *peer_side.inner.keyboard_epoch.lock().await = (57, "zz-other-device".to_string());
+    peer_side
+        .set_keyboard_epoch_for_test(57, "zz-other-device")
+        .await;
     assert!(
         peer_side
             .observe_keyboard_epoch(keyboard_epoch, LOCAL_ID)
@@ -1766,7 +1683,7 @@ async fn destination_is_you_at_same_epoch_keeps_owner() {
     let (tx, _rx) = mpsc::channel(32);
     runtime.register_connection(PEER_ID.to_string(), tx).await;
     // Owner sorts below LOCAL_ID, so an equal-epoch "mint myself" would win.
-    *runtime.inner.keyboard_epoch.lock().await = (5, "a-device".to_string());
+    runtime.set_keyboard_epoch_for_test(5, "a-device").await;
 
     runtime
         .handle_control_return(
@@ -1781,7 +1698,7 @@ async fn destination_is_you_at_same_epoch_keeps_owner() {
         .unwrap();
 
     assert_eq!(
-        *runtime.inner.keyboard_epoch.lock().await,
+        runtime.keyboard_epoch_for_test().await,
         (5, "a-device".to_string())
     );
 }
@@ -1868,19 +1785,14 @@ async fn swallowed_key_without_destination_types_locally() {
         .recent
         .iter()
         .any(|entry| entry.stage.starts_with("local_reinject")));
-    assert_eq!(runtime.inner.locally_reinjected_keys.lock().await.len(), 1);
+    assert_eq!(runtime.locally_reinjected_keys_len_for_test().await, 1);
 
     // Even if routing now points at the peer, the release follows the press.
     runtime.set_keyboard_focus(Some(PEER_ID.to_string())).await;
     runtime
         .handle_local_input_captured(captured_key(key_up(), true))
         .await;
-    assert!(runtime
-        .inner
-        .locally_reinjected_keys
-        .lock()
-        .await
-        .is_empty());
+    assert!(runtime.locally_reinjected_keys_empty_for_test().await);
     assert!(rx.try_recv().is_err());
 }
 
@@ -1906,13 +1818,7 @@ async fn release_is_injected_even_when_destination_elsewhere() {
         debug.counters.remote_keyboard_dropped, 0,
         "a release of a key the peer pressed here must not be gated"
     );
-    assert!(runtime
-        .inner
-        .injected_held_by_peer
-        .lock()
-        .await
-        .get(PEER_ID)
-        .is_none_or(HashMap::is_empty));
+    assert!(runtime.injected_held_empty_for_test(Some(PEER_ID)).await);
 
     // A release for something the peer never pressed here is still gated.
     runtime
@@ -1932,24 +1838,18 @@ async fn disconnect_releases_keys_the_peer_held_here() {
         .handle_received_input(PEER_ID, input_packet(key_down(), 1))
         .await
         .ok();
-    let injected = runtime
-        .inner
-        .injected_held_by_peer
-        .lock()
-        .await
-        .get(PEER_ID)
-        .map_or(0, HashMap::len);
+    assert!(!runtime.injected_held_empty_for_test(Some(PEER_ID)).await);
 
     runtime.unregister_connection(PEER_ID).await;
 
-    assert!(runtime.inner.injected_held_by_peer.lock().await.is_empty());
+    assert!(runtime.injected_held_empty_for_test(None).await);
     let debug = runtime.input_debug_snapshot().await;
     let released = debug
         .recent
         .iter()
         .filter(|entry| entry.stage == "remote_released")
         .count();
-    assert_eq!(released, injected);
+    assert_eq!(released, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2031,4 +1931,363 @@ async fn keys_during_handoff_await_cannot_type_locally_and_forward() {
 
     assert!(matches!(rx.try_recv(), Ok(WsEnvelope::SecureInput { .. })));
     assert!(rx.try_recv().is_err(), "key must be delivered exactly once");
+}
+
+#[tokio::test]
+async fn mouse_speed_scales_motion_and_carries_fractions() {
+    let runtime = test_runtime(InputShareMode::Full);
+    runtime
+        .update_local_preferences(PreferenceUpdate {
+            mouse_speed_percent: Some(50),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // 3px at 50% = 1.5px: one whole pixel goes out, half a pixel waits.
+    for _ in 0..3 {
+        runtime
+            .prepare_input_event(PEER_ID, InputEvent::MouseMove { dx: 1, dy: 0 })
+            .await;
+    }
+    assert_eq!(
+        runtime.take_pending_mouse_delta_for_test().await,
+        Some((1, 0))
+    );
+    assert_eq!(runtime.pending_mouse_delta_for_test().await, (0.5, 0.0));
+
+    // Out-of-range values clamp instead of freezing or flinging the cursor.
+    runtime
+        .update_local_preferences(PreferenceUpdate {
+            mouse_speed_percent: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(runtime.local_info().await.mouse_speed_percent, 25);
+}
+
+#[tokio::test]
+async fn unregister_connection_session_ignores_stale_session_and_removes_current() {
+    let harness = TestHarness::new(InputShareMode::Full);
+    let (tx1, _rx1) = mpsc::channel(8);
+    let (tx2, _rx2) = mpsc::channel(8);
+    let id1 = harness
+        .runtime
+        .register_connection(PEER_ID.to_string(), tx1)
+        .await;
+    let id2 = harness
+        .runtime
+        .register_connection(PEER_ID.to_string(), tx2)
+        .await;
+    assert_ne!(id1, id2);
+
+    // Stale session disconnect must not remove the newer connection.
+    harness
+        .runtime
+        .unregister_connection_session(PEER_ID, id1)
+        .await;
+    assert!(harness.runtime.has_active_connection(PEER_ID).await);
+
+    // Current session disconnect removes it.
+    harness
+        .runtime
+        .unregister_connection_session(PEER_ID, id2)
+        .await;
+    assert!(!harness.runtime.has_active_connection(PEER_ID).await);
+}
+
+#[tokio::test]
+async fn keyboard_only_mode_rejects_outgoing_control_handoff() {
+    let harness = TestHarness::new(InputShareMode::KeyboardOnly);
+    let (tx, _rx) = mpsc::channel(8);
+    harness
+        .runtime
+        .register_connection(PEER_ID.to_string(), tx)
+        .await;
+
+    let err = harness
+        .runtime
+        .set_control_target(PEER_ID)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("mouse sharing is disabled"));
+    assert_eq!(harness.runtime.current_remote_client().await, None);
+}
+
+#[tokio::test]
+async fn crypto_roundtrip_and_invalid_ciphertext_rejection() {
+    let harness = TestHarness::new(InputShareMode::Full);
+    let packet = input_packet(key_down(), 7);
+    let encrypted = harness
+        .runtime
+        .encrypt_input_packet(PEER_ID, &packet)
+        .await
+        .unwrap();
+
+    // Shared symmetric key decrypts valid packet.
+    let decrypted = harness
+        .runtime
+        .decrypt_input_packet(PEER_ID, encrypted.clone())
+        .await
+        .unwrap();
+    assert_eq!(decrypted.sequence, 7);
+
+    // Tampered ciphertext must fail authentication.
+    let mut tampered = encrypted;
+    tampered.ciphertext_base64 = "AAAA".to_string();
+    assert!(harness
+        .runtime
+        .decrypt_input_packet(PEER_ID, tampered)
+        .await
+        .is_err());
+
+    // Unknown peer has no cipher.
+    assert!(harness
+        .runtime
+        .encrypt_input_packet("unknown-peer", &packet)
+        .await
+        .is_err());
+
+    // Re-pairing rotates the tokens: the cached cipher must not survive.
+    let old = harness
+        .runtime
+        .encrypt_input_packet(PEER_ID, &packet)
+        .await
+        .unwrap();
+    harness
+        .runtime
+        .upsert_peer(
+            peer_card(PEER_ID),
+            None,
+            "rotated-inbound".to_string(),
+            "rotated-outbound".to_string(),
+        )
+        .await
+        .unwrap();
+    assert!(harness
+        .runtime
+        .decrypt_input_packet(PEER_ID, old)
+        .await
+        .is_err());
+
+    harness.runtime.remove_peer(PEER_ID).await.unwrap();
+    assert!(harness
+        .runtime
+        .encrypt_input_packet(PEER_ID, &packet)
+        .await
+        .is_err());
+}
+
+fn peer_card(device_id: &str) -> crate::types::DeviceCard {
+    crate::types::DeviceCard {
+        device_id: device_id.to_string(),
+        device_name: "New Peer".to_string(),
+        listen_port: 45811,
+        supports_images: true,
+        protocol_version: crate::types::PROTOCOL_VERSION,
+        advertised_address: Some("192.168.1.50".to_string()),
+        share_settings: ShareSettings::default(),
+        share_settings_updated_at_epoch_s: 1,
+        screen_layouts: Vec::new(),
+        screen_layouts_updated_at_epoch_s: 1,
+    }
+}
+
+#[tokio::test]
+async fn pairing_accept_and_remove_peer_updates_trusted_peers() {
+    let harness = TestHarness::new(InputShareMode::Full);
+    let code = harness
+        .runtime
+        .generate_pair_code(crate::types::GeneratePairCodeRequest { ttl_secs: Some(60) })
+        .await;
+    let resp = harness
+        .runtime
+        .accept_pair_request(crate::types::PairRequest {
+            pairing_code: code.code,
+            requester_card: peer_card("new-peer"),
+            requester_inbound_token: "peer-outbound".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(resp.accepted);
+    assert!(harness.runtime.is_trusted_peer("new-peer").await);
+    harness
+        .runtime
+        .update_screen_layouts(vec![crate::types::ScreenLayout {
+            device_id: "new-peer".to_string(),
+            device_name: "New Peer".to_string(),
+            position: ScreenPosition::Left,
+            width: 1920,
+            height: 1080,
+            dpi_scale: 1.0,
+            is_primary: false,
+        }])
+        .await
+        .unwrap();
+
+    harness.runtime.remove_peer("new-peer").await.unwrap();
+    assert!(!harness.runtime.is_trusted_peer("new-peer").await);
+    assert!(harness.runtime.local_info().await.screen_layouts.is_empty());
+}
+
+#[tokio::test]
+async fn clipboard_sync_filters_untrusted_and_disallowed_images() {
+    let temp_dir = TempDir::new("clipboard-sync");
+    let (apply_tx, apply_rx) = std::sync::mpsc::channel::<ClipboardCommand>();
+    let runtime = AppRuntime::with_backends(
+        AppPaths {
+            root: temp_dir.path().to_path_buf(),
+            state_file: temp_dir.path().join("state.json"),
+        },
+        PersistedState {
+            config: AppConfig {
+                device_id: LOCAL_ID.to_string(),
+                device_name: "local".to_string(),
+                listen_addr: "127.0.0.1".to_string(),
+                listen_port: 45811,
+                poll_interval_ms: 600,
+                allow_images: false,
+                mouse_speed_percent: 100,
+                share_settings: ShareSettings {
+                    share_clipboard: true,
+                    share_keyboard: true,
+                    share_mouse: true,
+                    input_mode: InputShareMode::Full,
+                    pause_all: false,
+                },
+                share_settings_updated_at_epoch_s: 1,
+                screen_layouts: Vec::new(),
+                screen_layouts_updated_at_epoch_s: 1,
+            },
+            trusted_peers: vec![TrustedPeer {
+                device_id: PEER_ID.to_string(),
+                device_name: "peer".to_string(),
+                port: 45811,
+                supports_images: true,
+                host_hint: None,
+                outbound_token: "outbound-token".to_string(),
+                expected_inbound_token: "inbound-token".to_string(),
+                paired_at_epoch_s: 1,
+                share_settings: ShareSettings {
+                    share_clipboard: true,
+                    share_keyboard: true,
+                    share_mouse: true,
+                    input_mode: InputShareMode::Full,
+                    pause_all: false,
+                },
+            }],
+            created_at_epoch_s: 1,
+            updated_at_epoch_s: 1,
+        },
+        ClipboardWorkerHandle { apply_tx },
+        Arc::new(MockInputBackend::default()),
+        Arc::new(MockShellDropBackend),
+    );
+
+    // Untrusted peer is ignored.
+    runtime
+        .handle_received_clipboard(
+            "untrusted-peer",
+            crate::types::ClipboardMessage {
+                message_id: "m1".to_string(),
+                origin_device_id: "untrusted-peer".to_string(),
+                created_at_epoch_s: now_epoch_s(),
+                item: crate::types::ClipItem::Text {
+                    text: "ignore".to_string(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(apply_rx.try_recv().is_err());
+
+    // Text from trusted peer is applied.
+    runtime
+        .handle_received_clipboard(
+            PEER_ID,
+            crate::types::ClipboardMessage {
+                message_id: "m3".to_string(),
+                origin_device_id: PEER_ID.to_string(),
+                created_at_epoch_s: now_epoch_s(),
+                item: crate::types::ClipItem::Text {
+                    text: "hello".to_string(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_rx.try_recv(),
+        Ok(ClipboardCommand::Apply { item: _ })
+    ));
+
+    // Our own message echoed back by a peer is not re-applied.
+    runtime
+        .handle_received_clipboard(
+            PEER_ID,
+            crate::types::ClipboardMessage {
+                message_id: "m4".to_string(),
+                origin_device_id: LOCAL_ID.to_string(),
+                created_at_epoch_s: now_epoch_s(),
+                item: crate::types::ClipItem::Text {
+                    text: "echo".to_string(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(apply_rx.try_recv().is_err());
+
+    // Duplicate message_id is ignored.
+    runtime
+        .handle_received_clipboard(
+            PEER_ID,
+            crate::types::ClipboardMessage {
+                message_id: "m3".to_string(),
+                origin_device_id: PEER_ID.to_string(),
+                created_at_epoch_s: now_epoch_s(),
+                item: crate::types::ClipItem::Text {
+                    text: "hello".to_string(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(apply_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn clipboard_image_is_not_sent_to_peer_without_image_support() {
+    let harness = TestHarness::new(InputShareMode::Full);
+    harness
+        .update_local_preferences(PreferenceUpdate {
+            share_clipboard: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::channel(8);
+    harness.register_connection(PEER_ID.to_string(), tx).await;
+    let image = || crate::clipboard::ClipboardObserved {
+        item: crate::types::ClipItem::ImagePng {
+            png_base64: "AAAA".to_string(),
+            width: 1,
+            height: 1,
+        },
+        fingerprint: "img".to_string(),
+    };
+
+    // The peer's own settings come from its Hello; share its clipboard first.
+    let mut card = peer_card(PEER_ID);
+    card.share_settings.share_clipboard = true;
+    harness.note_peer_hello(card.clone()).await.unwrap();
+    harness.handle_local_clipboard_observed(image()).await;
+    assert!(matches!(rx.try_recv(), Ok(WsEnvelope::Clipboard { .. })));
+
+    card.supports_images = false;
+    harness.note_peer_hello(card).await.unwrap();
+    while rx.try_recv().is_ok() {}
+    harness.handle_local_clipboard_observed(image()).await;
+    assert!(rx.try_recv().is_err());
 }

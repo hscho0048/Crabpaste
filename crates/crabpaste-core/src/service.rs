@@ -46,17 +46,13 @@ impl RunningAgent {
         self.discovery.is_some()
     }
 
-    pub fn local_base_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.listen_port)
-    }
+    fn abort_background_tasks(&mut self) {
+        input::set_remote_control_enabled(false);
+        self.discovery.take();
+        self.runtime.shutdown_clipboard();
 
-    pub async fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
-        }
-
-        if let Some(handle) = self.server_task.take() {
-            let _ = handle.await;
         }
 
         if let Some(handle) = self.clipboard_bridge_task.take() {
@@ -66,9 +62,6 @@ impl RunningAgent {
         if let Some(tx) = self.input_capture_shutdown_tx.take() {
             let _ = tx.send(());
         }
-        if let Some(handle) = self.input_capture_task.take() {
-            let _ = handle.await;
-        }
 
         if let Some(handle) = self.input_bridge_task.take() {
             handle.abort();
@@ -76,37 +69,31 @@ impl RunningAgent {
 
         if let Some(handle) = self.connector_task.take() {
             handle.abort();
+        }
+    }
+
+    pub async fn shutdown(&mut self) {
+        self.abort_background_tasks();
+
+        if let Some(handle) = self.server_task.take() {
+            let _ = handle.await;
+        }
+
+        if let Some(handle) = self.input_capture_task.take() {
+            let _ = handle.await;
         }
     }
 }
 
 impl Drop for RunningAgent {
     fn drop(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
+        self.abort_background_tasks();
 
         if let Some(handle) = self.server_task.take() {
             handle.abort();
         }
 
-        if let Some(handle) = self.clipboard_bridge_task.take() {
-            handle.abort();
-        }
-
-        input::set_remote_control_enabled(false);
-        if let Some(tx) = self.input_capture_shutdown_tx.take() {
-            let _ = tx.send(());
-        }
         if let Some(handle) = self.input_capture_task.take() {
-            handle.abort();
-        }
-
-        if let Some(handle) = self.input_bridge_task.take() {
-            handle.abort();
-        }
-
-        if let Some(handle) = self.connector_task.take() {
             handle.abort();
         }
     }
@@ -218,10 +205,20 @@ fn spawn_input_capture_watchdog(
     mut shutdown_rx: oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut default_desktop_active = input::is_default_input_desktop_active();
+        let mut default_desktop_active =
+            tokio::task::spawn_blocking(input::is_default_input_desktop_active)
+                .await
+                .unwrap_or(true);
         let mut capture_available = true;
         loop {
-            let mut capture = match input::start_capture(input_tx.clone()) {
+            let tx_for_capture = input_tx.clone();
+            let start_result =
+                tokio::task::spawn_blocking(move || input::start_capture(tx_for_capture))
+                    .await
+                    .unwrap_or_else(|err| {
+                        Err(anyhow::anyhow!("input capture task panicked: {err}"))
+                    });
+            let mut capture = match start_result {
                 Ok(handle) => {
                     capture_available = true;
                     tracing::debug!("input capture started");
@@ -244,11 +241,16 @@ fn spawn_input_capture_watchdog(
                 tokio::select! {
                     _ = &mut shutdown_rx => {
                         input::set_remote_control_enabled(false);
-                        drop(capture);
+                        if let Some(handle) = capture.take() {
+                            let _ = tokio::task::spawn_blocking(move || drop(handle)).await;
+                        }
                         return;
                     }
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                        let is_default_desktop_active = input::is_default_input_desktop_active();
+                        let is_default_desktop_active =
+                            tokio::task::spawn_blocking(input::is_default_input_desktop_active)
+                                .await
+                                .unwrap_or(default_desktop_active);
                         if is_default_desktop_active != default_desktop_active {
                             default_desktop_active = is_default_desktop_active;
                             let reason = if is_default_desktop_active {
@@ -280,7 +282,9 @@ fn spawn_input_capture_watchdog(
                 }
             }
 
-            drop(capture.take());
+            if let Some(handle) = capture.take() {
+                let _ = tokio::task::spawn_blocking(move || drop(handle)).await;
+            }
             tokio::select! {
                 _ = &mut shutdown_rx => {
                     input::set_remote_control_enabled(false);
@@ -364,11 +368,14 @@ async fn spawn_http_server(
         }
     });
     let server_task = tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, router)
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
+        if let Err(err) = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = shutdown_rx.await;
+        })
+        .await
         {
             tracing::warn!("crabpaste http server stopped with error: {err}");
         }

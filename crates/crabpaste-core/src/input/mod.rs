@@ -1,6 +1,8 @@
-use crate::types::{InputEvent, InputShareMode, ShareSettings};
+use crate::types::{InputEvent, InputPlatformDebug, InputShareMode, ShareSettings};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct MousePosition {
     pub x: i32,
     pub y: i32,
@@ -18,6 +20,16 @@ pub struct ScreenBounds {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+impl ScreenBounds {
+    pub fn right(self) -> i32 {
+        self.x + self.width.saturating_sub(1)
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.y + self.height.saturating_sub(1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -55,11 +67,8 @@ pub fn mouse_enabled(settings: &ShareSettings) -> bool {
         )
 }
 
-pub fn any_input_enabled(settings: &ShareSettings) -> bool {
-    keyboard_enabled(settings) || mouse_enabled(settings)
-}
-
 #[cfg(windows)]
+#[path = "windows/mod.rs"]
 mod platform;
 
 #[cfg(not(windows))]
@@ -70,6 +79,12 @@ mod platform {
     use tokio::sync::mpsc::UnboundedSender;
 
     pub struct InputCaptureHandle;
+
+    impl InputCaptureHandle {
+        pub fn is_finished(&self) -> bool {
+            false
+        }
+    }
 
     pub fn start_capture(_tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureHandle> {
         Ok(InputCaptureHandle)
@@ -123,9 +138,52 @@ pub use platform::{
     set_remote_control_enabled, start_capture, InputCaptureHandle,
 };
 
+pub trait InputBackend: Send + Sync {
+    fn set_remote_control_enabled(&self, enabled: bool);
+    fn set_input_blocking(&self, keyboard: bool, mouse: bool);
+    fn inject_event(&self, event: &InputEvent) -> Result<()>;
+    fn screen_bounds(&self) -> Option<ScreenBounds>;
+    fn current_mouse_position(&self) -> Option<MousePosition>;
+    fn set_mouse_position(&self, position: MousePosition) -> bool;
+    fn debug_snapshot(&self) -> InputPlatformDebug;
+}
+
+#[derive(Debug, Default)]
+pub struct SystemInputBackend;
+
+impl InputBackend for SystemInputBackend {
+    fn set_remote_control_enabled(&self, enabled: bool) {
+        platform::set_remote_control_enabled(enabled);
+    }
+
+    fn set_input_blocking(&self, keyboard: bool, mouse: bool) {
+        platform::set_input_blocking(keyboard, mouse);
+    }
+
+    fn inject_event(&self, event: &InputEvent) -> Result<()> {
+        platform::inject_event(event)
+    }
+
+    fn screen_bounds(&self) -> Option<ScreenBounds> {
+        platform::screen_bounds()
+    }
+
+    fn current_mouse_position(&self) -> Option<MousePosition> {
+        platform::current_mouse_position()
+    }
+
+    fn set_mouse_position(&self, position: MousePosition) -> bool {
+        platform::set_mouse_position(position)
+    }
+
+    fn debug_snapshot(&self) -> InputPlatformDebug {
+        platform::debug_snapshot()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{any_input_enabled, keyboard_enabled, mouse_enabled};
+    use super::{keyboard_enabled, mouse_enabled};
     use crate::types::{InputShareMode, ShareSettings};
 
     fn settings(input_mode: InputShareMode) -> ShareSettings {
@@ -142,7 +200,6 @@ mod tests {
         let full = settings(InputShareMode::Full);
         assert!(keyboard_enabled(&full));
         assert!(mouse_enabled(&full));
-        assert!(any_input_enabled(&full));
 
         let keyboard_only = settings(InputShareMode::KeyboardOnly);
         assert!(keyboard_enabled(&keyboard_only));
@@ -155,6 +212,5 @@ mod tests {
         let off = settings(InputShareMode::Off);
         assert!(!keyboard_enabled(&off));
         assert!(!mouse_enabled(&off));
-        assert!(!any_input_enabled(&off));
     }
 }

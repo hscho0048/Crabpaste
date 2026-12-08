@@ -8,11 +8,12 @@ use std::path::{Component, Path, PathBuf};
 pub struct IncomingFile {
     pub final_path: PathBuf,
     pub temp_path: PathBuf,
+    pub file: Option<File>,
     pub expected_size: u64,
     pub received_size: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct IncomingTransfer {
     pub source_peer_id: String,
     pub destination_dir: PathBuf,
@@ -32,28 +33,43 @@ pub const MAX_ENCODED_CHUNK_LEN: usize = FILE_CHUNK_BYTES.div_ceil(3) * 4;
 pub const MAX_TRANSFER_FILES: usize = 64;
 pub const MAX_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
 
+#[derive(Default)]
+struct TransferQuota {
+    count: usize,
+    total_bytes: u64,
+}
+
+impl TransferQuota {
+    fn add(&mut self, size: u64) -> Result<()> {
+        if self.count >= MAX_TRANSFER_FILES {
+            return Err(anyhow!("file transfer contains too many files"));
+        }
+        self.total_bytes = self
+            .total_bytes
+            .checked_add(size)
+            .ok_or_else(|| anyhow!("file transfer size overflow"))?;
+        if self.total_bytes > MAX_TRANSFER_BYTES {
+            return Err(anyhow!("file transfer exceeds the maximum size"));
+        }
+        self.count += 1;
+        Ok(())
+    }
+}
+
 pub fn build_outbound_files(paths: Vec<PathBuf>) -> Result<Vec<OutboundFile>> {
     let mut used = HashSet::new();
     let mut files = Vec::new();
-    let mut total_size = 0_u64;
+    let mut quota = TransferQuota::default();
     for path in paths {
         let metadata = match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => metadata,
             _ => continue,
         };
-        if files.len() >= MAX_TRANSFER_FILES {
-            return Err(anyhow!("file transfer contains too many files"));
-        }
-        total_size = total_size
-            .checked_add(metadata.len())
-            .ok_or_else(|| anyhow!("file transfer size overflow"))?;
-        if total_size > MAX_TRANSFER_BYTES {
-            return Err(anyhow!("file transfer exceeds the maximum size"));
-        }
         let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let relative_path = unique_file_name(sanitize_file_name(file_name), &mut used);
+        quota.add(metadata.len())?;
+        let relative_path = unique_file_name(&sanitize_file_name(file_name), &mut used);
         files.push(OutboundFile {
             source_path: path,
             relative_path,
@@ -72,23 +88,15 @@ pub fn prepare_incoming_transfer(
     if files.is_empty() {
         return Err(anyhow!("file transfer contains no files"));
     }
-    if files.len() > MAX_TRANSFER_FILES {
-        return Err(anyhow!("file transfer contains too many files"));
-    }
 
     let mut seen_wire_paths = HashSet::new();
-    let mut total_size = 0_u64;
+    let mut quota = TransferQuota::default();
     let mut planned = Vec::new();
     for file in files {
         if !seen_wire_paths.insert(file.relative_path.clone()) {
             return Err(anyhow!("duplicate file transfer path"));
         }
-        total_size = total_size
-            .checked_add(file.size)
-            .ok_or_else(|| anyhow!("file transfer size overflow"))?;
-        if total_size > MAX_TRANSFER_BYTES {
-            return Err(anyhow!("file transfer exceeds the maximum size"));
-        }
+        quota.add(file.size)?;
         planned.push((
             file.relative_path.clone(),
             safe_relative_file_name(&file.relative_path)?,
@@ -113,20 +121,26 @@ pub fn prepare_incoming_transfer(
             ".crabpaste-{safe_transfer_id}-{}.part",
             uuid::Uuid::new_v4()
         ));
-        if let Err(err) = OpenOptions::new()
+        let file = match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp_path)
         {
-            cleanup_temp_paths(&created_temp_paths);
-            return Err(err).with_context(|| format!("failed to create {}", temp_path.display()));
-        }
+            Ok(file) => file,
+            Err(err) => {
+                drop(incoming);
+                cleanup_temp_paths(&created_temp_paths);
+                return Err(err)
+                    .with_context(|| format!("failed to create {}", temp_path.display()));
+            }
+        };
         created_temp_paths.push(temp_path.clone());
         incoming.insert(
             wire_path,
             IncomingFile {
                 final_path,
                 temp_path,
+                file: Some(file),
                 expected_size: size,
                 received_size: 0,
             },
@@ -155,10 +169,10 @@ pub fn append_chunk(file: &mut IncomingFile, offset: u64, data: &[u8]) -> Result
         return Err(anyhow!("file chunk exceeds expected transfer size"));
     }
 
-    let mut output = OpenOptions::new()
-        .append(true)
-        .open(&file.temp_path)
-        .with_context(|| format!("failed to open {}", file.temp_path.display()))?;
+    let output = file
+        .file
+        .as_mut()
+        .ok_or_else(|| anyhow!("transfer file handle is already closed"))?;
     output
         .write_all(data)
         .with_context(|| format!("failed to write {}", file.temp_path.display()))?;
@@ -171,6 +185,12 @@ pub fn finish_transfer(transfer: IncomingTransfer) -> Result<Vec<PathBuf>> {
     // Deterministic commit order so a mid-transfer failure rolls back the
     // same set of files every time.
     files.sort_by(|a, b| a.final_path.cmp(&b.final_path));
+    for file in &mut files {
+        // Close the open handle before checking metadata / renaming on Windows.
+        if let Some(mut handle) = file.file.take() {
+            let _ = handle.flush();
+        }
+    }
     let temp_paths = files
         .iter()
         .map(|file| file.temp_path.clone())
@@ -231,11 +251,11 @@ fn commit_final_file(file: &IncomingFile) -> Result<()> {
 }
 
 pub fn cleanup_transfer(transfer: IncomingTransfer) {
-    let temp_paths = transfer
-        .files
-        .values()
-        .map(|file| file.temp_path.clone())
-        .collect::<Vec<_>>();
+    let mut temp_paths = Vec::with_capacity(transfer.files.len());
+    for mut file in transfer.files.into_values() {
+        file.file.take();
+        temp_paths.push(file.temp_path);
+    }
     cleanup_temp_paths(&temp_paths);
 }
 
@@ -287,25 +307,48 @@ fn sanitize_file_name(input: &str) -> String {
     }
 }
 
-fn unique_file_name(base: String, used: &mut HashSet<String>) -> String {
-    if used.insert(base.clone()) {
-        return base;
+fn dedupe_key(name: &str) -> String {
+    #[cfg(windows)]
+    {
+        name.to_ascii_lowercase()
     }
-    let stem = Path::new(&base)
+    #[cfg(not(windows))]
+    {
+        name.to_string()
+    }
+}
+
+fn unique_name_with(
+    base: &str,
+    used: &mut HashSet<String>,
+    is_taken: impl Fn(&str) -> bool,
+) -> String {
+    let base_key = dedupe_key(base);
+    if !used.contains(&base_key) && !is_taken(base) {
+        used.insert(base_key);
+        return base.to_string();
+    }
+    let stem = Path::new(base)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("file");
-    let extension = Path::new(&base).extension().and_then(|ext| ext.to_str());
+    let extension = Path::new(base).extension().and_then(|ext| ext.to_str());
     for index in 2_u32.. {
         let candidate = match extension {
             Some(extension) => format!("{stem} ({index}).{extension}"),
             None => format!("{stem} ({index})"),
         };
-        if used.insert(candidate.clone()) {
+        let candidate_key = dedupe_key(&candidate);
+        if !used.contains(&candidate_key) && !is_taken(&candidate) {
+            used.insert(candidate_key);
             return candidate;
         }
     }
     unreachable!("u32 index space exhausted while deduplicating file names")
+}
+
+fn unique_file_name(base: &str, used: &mut HashSet<String>) -> String {
+    unique_name_with(base, used, |_| false)
 }
 
 fn unique_destination_path(
@@ -313,31 +356,10 @@ fn unique_destination_path(
     file_name: &str,
     used: &mut HashSet<String>,
 ) -> PathBuf {
-    let base = unique_file_name(file_name.to_string(), used);
-    if !destination_dir.join(&base).exists() {
-        return destination_dir.join(base);
-    }
-
-    let stem = Path::new(&base)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("file");
-    let extension = Path::new(&base).extension().and_then(|ext| ext.to_str());
-    for index in 2_u32.. {
-        let candidate = match extension {
-            Some(extension) => format!("{stem} ({index}).{extension}"),
-            None => format!("{stem} ({index})"),
-        };
-        if used.contains(&candidate) {
-            continue;
-        }
-        let path = destination_dir.join(&candidate);
-        if !path.exists() {
-            used.insert(candidate);
-            return path;
-        }
-    }
-    unreachable!("u32 index space exhausted while deduplicating destination names")
+    let name = unique_name_with(file_name, used, |candidate| {
+        destination_dir.join(candidate).exists()
+    });
+    destination_dir.join(name)
 }
 
 pub fn fallback_download_dir() -> PathBuf {
@@ -357,12 +379,30 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    fn unique_test_dir(name: &str) -> PathBuf {
-        let path = PathBuf::from("target")
-            .join("test-drop")
-            .join(format!("{name}-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&path).unwrap();
-        path
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(name: &str) -> Self {
+            let path = PathBuf::from("target")
+                .join("test-drop")
+                .join(format!("{name}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl std::ops::Deref for TempTestDir {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -375,10 +415,11 @@ mod tests {
 
     #[test]
     fn incoming_transfer_deduplicates_file_names() {
+        let dir = TempTestDir::new("dedupe");
         let transfer = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            unique_test_dir("dedupe"),
+            dir.to_path_buf(),
             &[
                 FileTransferFile {
                     relative_path: "report:txt".to_string(),
@@ -405,14 +446,59 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, vec!["report_txt", "report_txt (2)"]);
+        drop(transfer);
+    }
+
+    #[test]
+    fn incoming_transfer_deduplicates_existing_destination_without_double_suffix() {
+        let dir = TempTestDir::new("dedupe-existing");
+        fs::write(dir.join("a.txt"), b"1").unwrap();
+        fs::write(dir.join("a (2).txt"), b"2").unwrap();
+        let transfer = prepare_incoming_transfer(
+            "peer".to_string(),
+            "transfer",
+            dir.to_path_buf(),
+            &[
+                FileTransferFile {
+                    relative_path: "a.txt".to_string(),
+                    size: 1,
+                },
+                FileTransferFile {
+                    relative_path: "a.txt".to_string(),
+                    size: 1,
+                },
+            ],
+        );
+        assert!(transfer.is_err(), "duplicate wire paths still rejected");
+
+        let transfer = prepare_incoming_transfer(
+            "peer".to_string(),
+            "transfer",
+            dir.to_path_buf(),
+            &[FileTransferFile {
+                relative_path: "a.txt".to_string(),
+                size: 1,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            transfer.files["a.txt"]
+                .final_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
+            "a (3).txt"
+        );
+        drop(transfer);
     }
 
     #[test]
     fn incoming_transfer_rejects_duplicate_wire_paths() {
+        let dir = TempTestDir::new("duplicate-wire-path");
         let result = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            unique_test_dir("duplicate-wire-path"),
+            dir.to_path_buf(),
             &[
                 FileTransferFile {
                     relative_path: "report.txt".to_string(),
@@ -430,10 +516,11 @@ mod tests {
 
     #[test]
     fn incoming_transfer_rejects_unbounded_total_size() {
+        let dir = TempTestDir::new("too-large");
         let result = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            unique_test_dir("too-large"),
+            dir.to_path_buf(),
             &[FileTransferFile {
                 relative_path: "huge.bin".to_string(),
                 size: u64::MAX,
@@ -445,10 +532,11 @@ mod tests {
 
     #[test]
     fn prepare_incoming_transfer_creates_empty_temp_files() {
+        let dir = TempTestDir::new("temp-created");
         let mut transfer = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            unique_test_dir("temp-created"),
+            dir.to_path_buf(),
             &[FileTransferFile {
                 relative_path: "report.txt".to_string(),
                 size: 1,
@@ -466,10 +554,11 @@ mod tests {
 
     #[test]
     fn append_chunk_rejects_oversized_chunk() {
+        let dir = TempTestDir::new("oversized-chunk");
         let mut transfer = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            unique_test_dir("oversized-chunk"),
+            dir.to_path_buf(),
             &[FileTransferFile {
                 relative_path: "big.bin".to_string(),
                 size: (FILE_CHUNK_BYTES as u64) * 4,
@@ -485,15 +574,16 @@ mod tests {
         let exact = vec![0_u8; FILE_CHUNK_BYTES];
         append_chunk(file, 0, &exact).unwrap();
         assert_eq!(file.received_size, FILE_CHUNK_BYTES as u64);
+        drop(transfer);
     }
 
     #[test]
     fn failed_second_rename_rolls_back_committed_files() {
-        let dir = unique_test_dir("rollback");
+        let dir = TempTestDir::new("rollback");
         let mut transfer = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            dir.clone(),
+            dir.to_path_buf(),
             &[
                 FileTransferFile {
                     relative_path: "a-good.txt".to_string(),
@@ -530,10 +620,11 @@ mod tests {
 
     #[test]
     fn zero_byte_file_finishes_as_empty_file() {
+        let dir = TempTestDir::new("zero-byte");
         let transfer = prepare_incoming_transfer(
             "peer".to_string(),
             "transfer",
-            unique_test_dir("zero-byte"),
+            dir.to_path_buf(),
             &[FileTransferFile {
                 relative_path: "empty.txt".to_string(),
                 size: 0,

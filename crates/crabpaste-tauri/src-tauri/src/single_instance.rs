@@ -8,6 +8,7 @@ fn should_continue_startup(already_exists: bool, focused_existing: bool) -> bool
 
 #[cfg(windows)]
 mod platform {
+    use crabpaste_core::util::wide_null;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -69,10 +70,6 @@ mod platform {
             SetForegroundWindow(hwnd);
         }
         true
-    }
-
-    fn wide_null(value: &str) -> Vec<u16> {
-        value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 }
 

@@ -3,25 +3,77 @@ use crate::types::WsEnvelope;
 use crate::util::host_for_url;
 use anyhow::{Context, Result};
 use axum::extract::ws::{Message as AxumMessage, WebSocket};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::sync::mpsc;
-use tokio_tungstenite::{
-    connect_async, tungstenite::Message as ClientMessage, MaybeTlsStream, WebSocketStream,
-};
+use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage, MaybeTlsStream};
+
+enum IncomingFrame {
+    Text(String),
+    Close,
+    Ignore,
+}
+
+trait WsMessageCodec: Sized + Send + 'static {
+    type Error: std::fmt::Display + Send;
+    fn text_message(payload: String) -> Self;
+    fn decode_frame(self) -> IncomingFrame;
+}
+
+impl WsMessageCodec for AxumMessage {
+    type Error = axum::Error;
+
+    fn text_message(payload: String) -> Self {
+        AxumMessage::Text(payload.into())
+    }
+
+    fn decode_frame(self) -> IncomingFrame {
+        match self {
+            AxumMessage::Text(text) => IncomingFrame::Text(text.to_string()),
+            AxumMessage::Close(_) => IncomingFrame::Close,
+            AxumMessage::Ping(_) | AxumMessage::Pong(_) | AxumMessage::Binary(_) => {
+                IncomingFrame::Ignore
+            }
+        }
+    }
+}
+
+impl WsMessageCodec for ClientMessage {
+    type Error = tokio_tungstenite::tungstenite::Error;
+
+    fn text_message(payload: String) -> Self {
+        ClientMessage::Text(payload.into())
+    }
+
+    fn decode_frame(self) -> IncomingFrame {
+        match self {
+            ClientMessage::Text(text) => IncomingFrame::Text(text.to_string()),
+            ClientMessage::Close(_) => IncomingFrame::Close,
+            ClientMessage::Ping(_)
+            | ClientMessage::Pong(_)
+            | ClientMessage::Binary(_)
+            | ClientMessage::Frame(_) => IncomingFrame::Ignore,
+        }
+    }
+}
 
 pub async fn connect_outbound(runtime: AppRuntime, plan: OutboundPlan) -> Result<()> {
     let local_id = runtime.local_id().await;
+    let host = host_for_url(&plan.address);
     let url = format!(
-        "ws://{}:{}/ws?device_id={}&token={}",
-        host_for_url(&plan.address),
+        "ws://{host}:{}/ws?device_id={}&token={}",
         plan.port,
         urlencoding::encode(&local_id),
         urlencoding::encode(&plan.outbound_token)
     );
+    let redacted_url = format!(
+        "ws://{host}:{}/ws?device_id={}&token=<redacted>",
+        plan.port,
+        urlencoding::encode(&local_id),
+    );
 
     let (socket, _) = connect_async(&url)
         .await
-        .with_context(|| format!("outbound websocket connect failed: {url}"))?;
+        .with_context(|| format!("outbound websocket connect failed: {redacted_url}"))?;
 
     // Same reason as the server side: Nagle batching the tiny mouse-move
     // frames is what makes the remote cursor stutter. Never fail a working
@@ -32,7 +84,7 @@ pub async fn connect_outbound(runtime: AppRuntime, plan: OutboundPlan) -> Result
         }
     }
 
-    run_client_socket(runtime, plan.peer_id, socket).await
+    run_peer_session::<_, ClientMessage>(runtime, plan.peer_id, socket, "outbound").await
 }
 
 pub async fn handle_inbound_socket(
@@ -40,111 +92,72 @@ pub async fn handle_inbound_socket(
     peer_id: String,
     socket: WebSocket,
 ) -> Result<()> {
-    let (mut writer, mut reader) = socket.split();
-    let mut rx = open_peer_session(&runtime, &peer_id).await;
-
-    let peer_for_writer = peer_id.clone();
-    let runtime_for_writer = runtime.clone();
-    let writer_task = tokio::spawn(async move {
-        while let Some(envelope) = rx.recv().await {
-            let Some(payload) = serialize_envelope(&envelope) else {
-                continue;
-            };
-
-            if writer
-                .send(AxumMessage::Text(payload.into()))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-        runtime_for_writer
-            .unregister_connection(&peer_for_writer)
-            .await;
-    });
-
-    while let Some(frame) = reader.next().await {
-        match frame {
-            Ok(AxumMessage::Text(text)) => {
-                process_envelope(&runtime, &peer_id, text.as_str()).await?;
-            }
-            Ok(AxumMessage::Ping(payload)) => {
-                let _ = runtime
-                    .send_to_peer(
-                        &peer_id,
-                        WsEnvelope::Pong {
-                            ts: payload.len() as u64,
-                        },
-                    )
-                    .await;
-            }
-            Ok(AxumMessage::Binary(_)) | Ok(AxumMessage::Pong(_)) => {}
-            Ok(AxumMessage::Close(_)) => break,
-            Err(err) => {
-                tracing::warn!(peer = %peer_id, "inbound websocket error: {err}");
-                break;
-            }
-        }
-    }
-
-    writer_task.abort();
-    runtime.unregister_connection(&peer_id).await;
-    Ok(())
+    run_peer_session::<_, AxumMessage>(runtime, peer_id, socket, "inbound").await
 }
 
-async fn run_client_socket<S>(
+async fn run_peer_session<S, M>(
     runtime: AppRuntime,
     peer_id: String,
-    socket: WebSocketStream<S>,
+    socket: S,
+    direction: &'static str,
 ) -> Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    S: Sink<M, Error = M::Error> + Stream<Item = Result<M, M::Error>> + Unpin + Send + 'static,
+    M: WsMessageCodec,
 {
     let (mut writer, mut reader) = socket.split();
-    let mut rx = open_peer_session(&runtime, &peer_id).await;
+    let (conn_id, mut rx) = open_peer_session(&runtime, &peer_id).await;
+    let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<()>();
 
-    let runtime_for_writer = runtime.clone();
-    let peer_for_writer = peer_id.clone();
     let writer_task = tokio::spawn(async move {
         while let Some(envelope) = rx.recv().await {
             let Some(payload) = serialize_envelope(&envelope) else {
                 continue;
             };
 
-            if writer
-                .send(ClientMessage::Text(payload.into()))
-                .await
-                .is_err()
-            {
+            if writer.send(M::text_message(payload)).await.is_err() {
                 break;
             }
         }
-        runtime_for_writer
-            .unregister_connection(&peer_for_writer)
-            .await;
+        let _ = writer_done_tx.send(());
     });
 
-    while let Some(frame) = reader.next().await {
-        match frame {
-            Ok(ClientMessage::Text(text)) => {
-                process_envelope(&runtime, &peer_id, text.as_str()).await?;
-            }
-            Ok(ClientMessage::Ping(_))
-            | Ok(ClientMessage::Pong(_))
-            | Ok(ClientMessage::Binary(_)) => {}
-            Ok(ClientMessage::Close(_)) => break,
-            Ok(ClientMessage::Frame(_)) => {}
-            Err(err) => {
-                tracing::warn!(peer = %peer_id, "outbound websocket error: {err}");
-                break;
+    let mut session_error = None;
+    loop {
+        tokio::select! {
+            _ = &mut writer_done_rx => break,
+            frame = reader.next() => {
+                let Some(frame) = frame else {
+                    break;
+                };
+                match frame {
+                    Ok(msg) => match msg.decode_frame() {
+                        IncomingFrame::Text(text) => {
+                            if let Err(err) = process_envelope(&runtime, &peer_id, text.as_str()).await {
+                                session_error = Some(err);
+                                break;
+                            }
+                        }
+                        IncomingFrame::Close => break,
+                        IncomingFrame::Ignore => {}
+                    },
+                    Err(err) => {
+                        tracing::warn!(peer = %peer_id, direction, "websocket error: {err}");
+                        break;
+                    }
+                }
             }
         }
     }
 
     writer_task.abort();
-    runtime.unregister_connection(&peer_id).await;
-    Ok(())
+    runtime
+        .unregister_connection_session(&peer_id, conn_id)
+        .await;
+    match session_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Result<()> {
@@ -237,10 +250,13 @@ async fn process_envelope(runtime: &AppRuntime, peer_id: &str, text: &str) -> Re
     Ok(())
 }
 
-async fn open_peer_session(runtime: &AppRuntime, peer_id: &str) -> mpsc::Receiver<WsEnvelope> {
+async fn open_peer_session(
+    runtime: &AppRuntime,
+    peer_id: &str,
+) -> (u64, mpsc::Receiver<WsEnvelope>) {
     let (tx, rx) = mpsc::channel::<WsEnvelope>(PEER_MESSAGE_QUEUE_CAPACITY);
 
-    runtime
+    let conn_id = runtime
         .register_connection(peer_id.to_string(), tx.clone())
         .await;
     runtime.clear_connecting(peer_id).await;
@@ -251,14 +267,14 @@ async fn open_peer_session(runtime: &AppRuntime, peer_id: &str) -> mpsc::Receive
         })
         .await;
 
-    rx
+    (conn_id, rx)
 }
 
 fn serialize_envelope(envelope: &WsEnvelope) -> Option<String> {
     match serde_json::to_string(envelope) {
         Ok(payload) => Some(payload),
         Err(err) => {
-            tracing::warn!("failed to serialize outbound websocket message: {err}");
+            tracing::warn!("failed to serialize websocket envelope: {err}");
             None
         }
     }

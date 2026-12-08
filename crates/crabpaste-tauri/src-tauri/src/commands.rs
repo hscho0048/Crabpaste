@@ -1,8 +1,8 @@
 use crate::AppState;
 use crabpaste_core::types::{
     DiscoveredPeer, GeneratePairCodeRequest, InputDebugSnapshot, LocalAgentInfo,
-    OutboundPairRequest, PairCodeResponse, PreferenceUpdate, ScreenLayout, TransferActivity,
-    TrustedPeer,
+    OutboundPairRequest, PairCodeResponse, PeerSummary, PreferenceUpdate, ScreenLayout,
+    TransferActivity,
 };
 use tauri::State;
 
@@ -31,7 +31,7 @@ pub async fn get_info(state: State<'_, AppState>) -> Result<LocalAgentInfo, Stri
 }
 
 #[tauri::command]
-pub async fn get_peers(state: State<'_, AppState>) -> Result<Vec<TrustedPeer>, String> {
+pub async fn get_peers(state: State<'_, AppState>) -> Result<Vec<PeerSummary>, String> {
     Ok(state.runtime()?.trusted_peers().await)
 }
 

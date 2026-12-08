@@ -2,7 +2,8 @@ mod commands;
 mod single_instance;
 
 use crabpaste_core::{AppRuntime, RunningAgent};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
 use tokio::runtime::Runtime;
 
 pub struct AppState {
@@ -10,8 +11,8 @@ pub struct AppState {
     pub startup_error: Option<String>,
     pub listen_port: u16,
     pub discovery_active: bool,
-    pub _agent: Option<RunningAgent>,
-    pub _tokio: Option<Arc<Runtime>>,
+    pub agent: Mutex<Option<RunningAgent>>,
+    pub tokio_rt: Option<Arc<Runtime>>,
     pub _single_instance: single_instance::SingleInstanceGuard,
 }
 
@@ -38,8 +39,8 @@ pub fn run() {
         startup_error: None,
         listen_port: 0,
         discovery_active: false,
-        _agent: None,
-        _tokio: None,
+        agent: Mutex::new(None),
+        tokio_rt: None,
         _single_instance: single_instance,
     };
 
@@ -54,13 +55,13 @@ pub fn run() {
                     state.runtime = Some(agent.runtime());
                     state.listen_port = agent.listen_port();
                     state.discovery_active = agent.discovery_active();
-                    state._agent = Some(agent);
-                    state._tokio = Some(tokio_rt);
+                    state.agent = Mutex::new(Some(agent));
+                    state.tokio_rt = Some(tokio_rt);
                 }
                 Err(err) => {
                     eprintln!("failed to start crabpaste agent: {err:#}");
                     state.startup_error = Some(format!("{err:#}"));
-                    state._tokio = Some(tokio_rt);
+                    state.tokio_rt = Some(tokio_rt);
                 }
             }
         }
@@ -88,8 +89,21 @@ pub fn run() {
             commands::set_control_target,
             commands::update_screen_layouts,
         ])
-        .run(tauri::generate_context!());
-    if let Err(err) = result {
-        eprintln!("error while running tauri application: {err}");
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => {
+            app.run(|app_handle, event| {
+                if let tauri::RunEvent::Exit = event {
+                    let state = app_handle.state::<AppState>();
+                    let agent = state.agent.lock().ok().and_then(|mut guard| guard.take());
+                    if let (Some(mut agent), Some(rt)) = (agent, state.tokio_rt.as_ref()) {
+                        rt.block_on(agent.shutdown());
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("error while running tauri application: {err}");
+        }
     }
 }

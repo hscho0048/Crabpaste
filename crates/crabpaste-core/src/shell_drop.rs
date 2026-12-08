@@ -47,9 +47,8 @@ mod platform {
         if hwnd.is_null() {
             return None;
         }
-        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        let root = if root.is_null() { hwnd } else { root };
-        if is_desktop_class(&class_name(hwnd)) || is_desktop_class(&class_name(root)) {
+        let (root, is_desktop) = root_and_is_desktop(hwnd);
+        if is_desktop {
             return Some(DropTarget::Desktop);
         }
         Some(DropTarget::Window(root as isize))
@@ -77,12 +76,18 @@ mod platform {
         if foreground.is_null() {
             return Ok(Vec::new());
         }
-        let root = unsafe { GetAncestor(foreground, GA_ROOT) };
-        let root = if root.is_null() { foreground } else { root };
-        let include_desktop =
-            is_desktop_class(&class_name(foreground)) || is_desktop_class(&class_name(root));
+        let (root, include_desktop) = root_and_is_desktop(foreground);
         let script = selection_script(foreground as i64, root as i64, include_desktop);
         run_powershell_paths(&script)
+    }
+
+    fn root_and_is_desktop(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+    ) -> (windows_sys::Win32::Foundation::HWND, bool) {
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let root = if root.is_null() { hwnd } else { root };
+        let is_desktop = is_desktop_class(&class_name(hwnd)) || is_desktop_class(&class_name(root));
+        (root, is_desktop)
     }
 
     /// COM-only script (no Add-Type: the C# compile step costs hundreds of
@@ -115,10 +120,7 @@ foreach ($window in @($shell.Windows())) {{
     foreach ($window in @($shell.Windows())) {
         $folder = $window.Document.Folder.Self.Path
         if ($folder -and $folder -ieq $desktop) {
-            foreach ($item in @($window.Document.SelectedItems())) {
-                $path = $item.Path
-                if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { $paths += $path }
-            }
+            Collect-Selected $window
         }
     }
 }
@@ -129,14 +131,17 @@ foreach ($window in @($shell.Windows())) {{
         format!(
             r#"$ErrorActionPreference = 'SilentlyContinue'
 $paths = @()
+function Collect-Selected($w) {{
+    foreach ($item in @($w.Document.SelectedItems())) {{
+        $path = $item.Path
+        if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {{ $script:paths += $path }}
+    }}
+}}
 $shell = New-Object -ComObject Shell.Application
 foreach ($window in @($shell.Windows())) {{
     $hwnd = [int64]$window.HWND
     if ($hwnd -eq {foreground_hwnd} -or $hwnd -eq {root_hwnd}) {{
-        foreach ($item in @($window.Document.SelectedItems())) {{
-            $path = $item.Path
-            if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {{ $paths += $path }}
-        }}
+        Collect-Selected $window
     }}
 }}
 {desktop_branch}if ($paths.Count -eq 0) {{ '[]' }} else {{ ConvertTo-Json -InputObject @($paths) -Compress }}
@@ -217,6 +222,34 @@ mod platform {
 pub use platform::{
     current_explorer_drop_dir, resolve_drop_dir, sample_drop_target, selected_explorer_files,
 };
+
+pub trait ShellDropBackend: Send + Sync {
+    fn sample_drop_target(&self) -> Option<DropTarget>;
+    fn resolve_drop_dir(&self, target: DropTarget) -> Option<std::path::PathBuf>;
+    fn current_explorer_drop_dir(&self) -> Option<std::path::PathBuf>;
+    fn selected_explorer_files(&self) -> anyhow::Result<Vec<std::path::PathBuf>>;
+}
+
+#[derive(Debug, Default)]
+pub struct SystemShellDropBackend;
+
+impl ShellDropBackend for SystemShellDropBackend {
+    fn sample_drop_target(&self) -> Option<DropTarget> {
+        platform::sample_drop_target()
+    }
+
+    fn resolve_drop_dir(&self, target: DropTarget) -> Option<std::path::PathBuf> {
+        platform::resolve_drop_dir(target)
+    }
+
+    fn current_explorer_drop_dir(&self) -> Option<std::path::PathBuf> {
+        platform::current_explorer_drop_dir()
+    }
+
+    fn selected_explorer_files(&self) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        platform::selected_explorer_files()
+    }
+}
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -1,14 +1,23 @@
 use crate::agent::AppRuntime;
-use crate::types::DiscoveredPeer;
-use crate::util::{local_lan_ip, normalize_reachable_address, now_epoch_s, sanitize_dns_label};
+use crate::types::{DiscoveredPeer, PROTOCOL_VERSION};
+use crate::util::{is_reachable_lan_ip, local_lan_ip, now_epoch_s, sanitize_dns_label};
 use anyhow::{Context, Result};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::net::IpAddr;
+use tokio::task::JoinHandle;
 
 const SERVICE_TYPE: &str = "_crabpaste._tcp.local.";
 
 pub struct DiscoveryHandle {
     _daemon: ServiceDaemon,
+    task: JoinHandle<()>,
+}
+
+impl Drop for DiscoveryHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = self._daemon.shutdown();
+    }
 }
 
 pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
@@ -18,17 +27,18 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
     let local_ip = local_lan_ip()
         .or_else(|| local_ip_address::local_ip().ok())
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let short_id: String = card.device_id.chars().take(8).collect();
     let host_name = format!(
-        "{}-{}.local.",
+        "{}-{short_id}.local.",
         sanitize_dns_label(&card.device_name),
-        &card.device_id[..8]
     );
     let images_flag = if card.supports_images { "1" } else { "0" };
+    let proto_version = PROTOCOL_VERSION.to_string();
     let properties = [
         ("id", card.device_id.as_str()),
         ("name", card.device_name.as_str()),
         ("images", images_flag),
-        ("proto", "1"),
+        ("proto", proto_version.as_str()),
     ];
     let service = ServiceInfo::new(
         SERVICE_TYPE,
@@ -50,7 +60,7 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
         .context("failed to browse mDNS service")?;
 
     let runtime_for_task = runtime.clone();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         while let Ok(event) = browse_rx.recv_async().await {
             match event {
                 ServiceEvent::ServiceResolved(service) => {
@@ -74,7 +84,10 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
                     let addresses = service
                         .get_addresses()
                         .iter()
-                        .filter_map(|ip| normalize_reachable_address(&ip.to_ip_addr().to_string()))
+                        .filter_map(|ip| {
+                            let addr = ip.to_ip_addr();
+                            is_reachable_lan_ip(&addr).then(|| addr.to_string())
+                        })
                         .collect::<Vec<_>>();
 
                     let discovered = DiscoveredPeer {
@@ -102,5 +115,8 @@ pub async fn start(runtime: AppRuntime) -> Result<DiscoveryHandle> {
         }
     });
 
-    Ok(DiscoveryHandle { _daemon: daemon })
+    Ok(DiscoveryHandle {
+        _daemon: daemon,
+        task,
+    })
 }

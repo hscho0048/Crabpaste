@@ -1,11 +1,23 @@
 //! Input debug snapshot and counters exposed to the UI diagnostics panel.
 
-use super::*;
+use super::AppRuntime;
+use crate::types::{InputDebugCounters, InputDebugEntry, InputDebugSnapshot, InputEvent};
+use crate::util::now_epoch_ms;
+use std::collections::VecDeque;
+
+const INPUT_DEBUG_RECENT_LIMIT: usize = 80;
+
+#[derive(Default)]
+pub(super) struct InputDebugState {
+    pub(super) counters: InputDebugCounters,
+    pub(super) recent: VecDeque<InputDebugEntry>,
+}
 
 impl AppRuntime {
     pub async fn input_debug_snapshot(&self) -> InputDebugSnapshot {
         let mut active_connection_ids = self
             .inner
+            .peers
             .active_connections
             .read()
             .await
@@ -14,27 +26,42 @@ impl AppRuntime {
             .collect::<Vec<_>>();
         active_connection_ids.sort();
 
+        let control_status = self.control_status().await;
         let keyboard_focus_peer_id = self.current_keyboard_target().await;
         let mouse_control_peer_id = self.current_remote_client().await;
         let incoming_controller_ids = self.incoming_controller_ids().await;
-        let input_recovery_until_ms = *self.inner.input_recovery_until_ms.lock().await;
+        let input_recovery_until_ms = self
+            .inner
+            .routing
+            .inner
+            .lock()
+            .await
+            .input_recovery_until_ms;
         let now_ms = now_epoch_ms();
         let input_recovery_active = input_recovery_until_ms > now_ms;
+        let share_settings = self.share_settings().await;
+        let platform = self.inner.input.debug_snapshot();
 
-        let debug = self.inner.input_debug.lock().await;
+        let (counters, recent) = {
+            let debug = self.inner.diagnostics.input_debug.lock().await;
+            (
+                debug.counters.clone(),
+                debug.recent.iter().cloned().collect(),
+            )
+        };
         InputDebugSnapshot {
             now_epoch_ms: now_ms,
-            control_status: self.control_status().await,
+            control_status,
             mouse_control_peer_id,
             keyboard_focus_peer_id,
             incoming_controller_ids,
             input_recovery_active,
             input_recovery_until_ms: input_recovery_active.then_some(input_recovery_until_ms),
-            share_settings: self.share_settings().await,
+            share_settings,
             active_connection_ids,
-            platform: crate::input::debug_snapshot(),
-            counters: debug.counters.clone(),
-            recent: debug.recent.iter().cloned().collect(),
+            platform,
+            counters,
+            recent,
         }
     }
 
@@ -45,7 +72,7 @@ impl AppRuntime {
         event: &InputEvent,
         note: Option<String>,
     ) {
-        let mut debug = self.inner.input_debug.lock().await;
+        let mut debug = self.inner.diagnostics.input_debug.lock().await;
         increment_input_debug_counter(&mut debug.counters, stage, event);
 
         let should_keep_recent =
@@ -76,7 +103,7 @@ impl AppRuntime {
         stage: &'static str,
         note: impl Into<String>,
     ) {
-        let mut debug = self.inner.input_debug.lock().await;
+        let mut debug = self.inner.diagnostics.input_debug.lock().await;
         debug.recent.push_back(InputDebugEntry {
             timestamp_ms: now_epoch_ms(),
             stage: stage.to_string(),

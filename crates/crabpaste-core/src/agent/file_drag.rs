@@ -1,6 +1,30 @@
 //! Explorer drag gesture tracking and drop-destination capture.
 
-use super::*;
+use super::AppRuntime;
+use crate::file_transfer::{self, OutboundFile};
+use crate::types::{TransferDirection, TransferStatus};
+use crate::util::now_epoch_ms;
+use anyhow::{anyhow, Result};
+use std::path::PathBuf;
+
+pub(super) const FILE_DRAG_MIN_DISTANCE_PX: u32 = 8;
+const FILE_DROP_DESTINATION_TTL_MS: u64 = 5_000;
+
+#[derive(Default)]
+pub(super) struct FileDragState {
+    pub(super) left_button_down: bool,
+    pub(super) drag_distance_px: u32,
+    pub(super) query_in_flight: bool,
+    pub(super) gesture_id: u64,
+    pub(super) target_peer_id: Option<String>,
+    pub(super) finish_requested_peer_id: Option<String>,
+    pub(super) files: Vec<OutboundFile>,
+}
+
+pub(super) struct PendingDropDestination {
+    pub(super) directory: PathBuf,
+    pub(super) expires_at_ms: u64,
+}
 
 impl AppRuntime {
     /// Records a short-lived drop grant for `peer_id` — but only while that
@@ -8,16 +32,10 @@ impl AppRuntime {
     /// ever originate from a verified drop, never from arbitrary network
     /// input. Returns whether the grant was recorded.
     pub(super) async fn grant_recent_drop(&self, peer_id: &str) -> bool {
-        if !self
-            .inner
-            .incoming_control_boundaries
-            .lock()
-            .await
-            .contains_key(peer_id)
-        {
+        if !self.has_incoming_control_boundary(peer_id).await {
             return false;
         }
-        self.inner.recent_drop_grants.lock().await.insert(
+        self.inner.transfers.recent_drop_grants.lock().await.insert(
             peer_id.to_string(),
             now_epoch_ms().saturating_add(FILE_DROP_DESTINATION_TTL_MS),
         );
@@ -34,27 +52,34 @@ impl AppRuntime {
         // Sample what sits under the cursor NOW (cheap Win32) — the cursor
         // keeps moving after the drop, so a late sample resolves the wrong
         // window. Only the slow folder resolution runs detached.
-        let Some(target) = crate::shell_drop::sample_drop_target() else {
+        let Some(target) = self.inner.shell_drop.sample_drop_target() else {
             return;
         };
         let runtime = self.clone();
+        let shell_drop = self.inner.shell_drop.clone();
         let source_peer_id = source_peer_id.to_string();
         tokio::spawn(async move {
             let directory =
-                tokio::task::spawn_blocking(move || crate::shell_drop::resolve_drop_dir(target))
+                tokio::task::spawn_blocking(move || shell_drop.resolve_drop_dir(target))
                     .await
                     .ok()
                     .flatten();
             let Some(directory) = directory else {
                 return;
             };
-            runtime.inner.file_drop_destinations.lock().await.insert(
-                source_peer_id,
-                PendingDropDestination {
-                    directory,
-                    expires_at_ms: now_epoch_ms().saturating_add(FILE_DROP_DESTINATION_TTL_MS),
-                },
-            );
+            runtime
+                .inner
+                .transfers
+                .file_drop_destinations
+                .lock()
+                .await
+                .insert(
+                    source_peer_id,
+                    PendingDropDestination {
+                        directory,
+                        expires_at_ms: now_epoch_ms().saturating_add(FILE_DROP_DESTINATION_TTL_MS),
+                    },
+                );
         });
     }
 
@@ -64,6 +89,7 @@ impl AppRuntime {
     ) -> Option<PathBuf> {
         let pending = self
             .inner
+            .transfers
             .file_drop_destinations
             .lock()
             .await
@@ -72,7 +98,7 @@ impl AppRuntime {
     }
 
     pub(super) async fn start_file_drag_gesture(&self) {
-        let mut state = self.inner.file_drag_state.lock().await;
+        let mut state = self.inner.transfers.file_drag_state.lock().await;
         // New generation: any in-flight query from a prior gesture becomes
         // stale and its late result will be discarded.
         state.gesture_id = state.gesture_id.wrapping_add(1);
@@ -85,7 +111,7 @@ impl AppRuntime {
     }
 
     pub(super) async fn clear_file_drag_gesture(&self) {
-        let mut state = self.inner.file_drag_state.lock().await;
+        let mut state = self.inner.transfers.file_drag_state.lock().await;
         // Note: gesture_id is intentionally left untouched so an in-flight
         // query for the current gesture still matches and is handled (rather
         // than a fresh gesture racing the same id).
@@ -98,7 +124,7 @@ impl AppRuntime {
     }
 
     pub(super) async fn track_file_drag_motion(&self, dx: i32, dy: i32) {
-        let mut state = self.inner.file_drag_state.lock().await;
+        let mut state = self.inner.transfers.file_drag_state.lock().await;
         if !state.left_button_down {
             return;
         }
@@ -111,7 +137,7 @@ impl AppRuntime {
     /// spawned query must carry so a stale result can be recognised. Returns
     /// `None` if this gesture is not eligible for a query right now.
     pub(super) async fn begin_file_drag_candidate(&self, target_peer_id: &str) -> Option<u64> {
-        let mut state = self.inner.file_drag_state.lock().await;
+        let mut state = self.inner.transfers.file_drag_state.lock().await;
         if !file_drag_ready_for_candidate(&state) || state.query_in_flight {
             return None;
         }
@@ -131,10 +157,12 @@ impl AppRuntime {
         // ms). Run it off the input pipeline so the boundary crossing stays
         // smooth; the result lands before — or is awaited by — the drop.
         let runtime = self.clone();
+        let shell_drop = self.inner.shell_drop.clone();
         let target_peer_id = target_peer_id.to_string();
         tokio::spawn(async move {
-            let files = tokio::task::spawn_blocking(|| {
-                crate::shell_drop::selected_explorer_files()
+            let files = tokio::task::spawn_blocking(move || {
+                shell_drop
+                    .selected_explorer_files()
                     .and_then(file_transfer::build_outbound_files)
             })
             .await
@@ -156,7 +184,7 @@ impl AppRuntime {
         result: Result<Vec<OutboundFile>>,
     ) {
         let (to_send, failed_detail) = {
-            let mut state = self.inner.file_drag_state.lock().await;
+            let mut state = self.inner.transfers.file_drag_state.lock().await;
             if state.gesture_id != gesture_id {
                 // Stale result from a drag that has already been superseded:
                 // ignore entirely so it cannot corrupt the current gesture.
@@ -228,7 +256,7 @@ impl AppRuntime {
 
     pub(super) async fn finish_file_drag_gesture(&self, peer_id: &str) {
         let files = {
-            let mut state = self.inner.file_drag_state.lock().await;
+            let mut state = self.inner.transfers.file_drag_state.lock().await;
             state.left_button_down = false;
 
             if state.target_peer_id.as_deref() == Some(peer_id) && !state.files.is_empty() {

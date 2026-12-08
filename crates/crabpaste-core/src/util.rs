@@ -11,6 +11,13 @@ pub fn now_epoch_s() -> u64 {
         .as_secs()
 }
 
+pub fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 pub fn random_pair_code() -> String {
     let mut rng = rand::thread_rng();
     format!("{:06}", rng.gen_range(0..1_000_000u32))
@@ -46,14 +53,17 @@ pub fn choose_primary_address(addresses: &[String]) -> Option<String> {
 }
 
 pub fn ranked_reachable_addresses(addresses: &[String]) -> Vec<String> {
-    let mut addresses = addresses
+    let mut parsed = addresses
         .iter()
-        .filter_map(|addr| normalize_reachable_address(addr))
+        .filter_map(|addr| {
+            let ip: IpAddr = clean_host(addr).parse().ok()?;
+            is_reachable_lan_ip(&ip).then_some(ip)
+        })
         .collect::<Vec<_>>();
 
-    addresses.sort_by(|a, b| address_rank(a).cmp(&address_rank(b)).then_with(|| a.cmp(b)));
-    addresses.dedup();
-    addresses
+    parsed.sort_by(|a, b| ip_rank(*a).cmp(&ip_rank(*b)).then_with(|| a.cmp(b)));
+    parsed.dedup();
+    parsed.into_iter().map(|ip| ip.to_string()).collect()
 }
 
 pub fn parse_host_port(input: &str) -> Result<(String, u16)> {
@@ -83,26 +93,29 @@ pub fn local_lan_ip() -> Option<IpAddr> {
     let mut candidates = Vec::new();
 
     if let Ok(ip) = local_ip_address::local_ip() {
-        candidates.push(ip.to_string());
+        if is_reachable_lan_ip(&ip) {
+            candidates.push(ip);
+        }
     }
 
     if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
         for (_, ip) in ifaces {
-            candidates.push(ip.to_string());
+            if is_reachable_lan_ip(&ip) {
+                candidates.push(ip);
+            }
         }
     }
 
-    choose_primary_address(&candidates).and_then(|addr| addr.parse().ok())
+    candidates.sort_by(|a, b| ip_rank(*a).cmp(&ip_rank(*b)).then_with(|| a.cmp(b)));
+    candidates.into_iter().next()
 }
 
 pub fn local_lan_address() -> Option<String> {
     local_lan_ip().map(|ip| ip.to_string())
 }
 
-pub fn normalize_reachable_address(addr: &str) -> Option<String> {
-    let clean = clean_host(addr);
-    let ip: IpAddr = clean.parse().ok()?;
-    is_reachable_lan_ip(&ip).then(|| ip.to_string())
+pub fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 pub fn is_reachable_lan_ip(ip: &IpAddr) -> bool {
@@ -114,7 +127,7 @@ pub fn is_reachable_lan_ip(ip: &IpAddr) -> bool {
             !ip.is_loopback()
                 && !ip.is_unspecified()
                 && !ip.is_multicast()
-                && !is_ipv6_link_local(ip)
+                && !ip.is_unicast_link_local()
         }
     }
 }
@@ -128,15 +141,10 @@ fn clean_host(host: &str) -> String {
         .to_string()
 }
 
-fn is_ipv6_link_local(ip: &std::net::Ipv6Addr) -> bool {
-    (ip.segments()[0] & 0xffc0) == 0xfe80
-}
-
-fn address_rank(addr: &str) -> (u8, u8) {
-    match addr.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => (0, ipv4_penalty(ip)),
-        Ok(IpAddr::V6(_)) => (1, 0),
-        Err(_) => (2, 0),
+fn ip_rank(ip: IpAddr) -> (u8, u8) {
+    match ip {
+        IpAddr::V4(ip) => (0, ipv4_penalty(ip)),
+        IpAddr::V6(_) => (1, 0),
     }
 }
 
