@@ -100,6 +100,7 @@ impl Drop for RunningAgent {
 }
 
 pub async fn launch_embedded_agent(options: LaunchOptions) -> Result<RunningAgent> {
+    input::prepare_process();
     let (paths, mut persisted) = load_or_create_state()?;
     apply_launch_options(&mut persisted, options);
     save_state(&paths, &persisted)?;
@@ -277,6 +278,9 @@ fn spawn_input_capture_watchdog(
                             runtime.handle_input_interrupted("input_capture_stopped").await;
                             tracing::warn!("input capture stopped unexpectedly, restarting");
                             break;
+                        }
+                        if input::repair_silent_hooks() {
+                            tracing::info!("input hooks went silent, installing them again");
                         }
                     }
                 }

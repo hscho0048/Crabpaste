@@ -1,135 +1,63 @@
-import { invoke } from "./api.js";
+import { invoke, onStateChanged } from "./api.js";
 
-const POLL_INTERVAL_MS = 3000;
+// The agent reports changes itself; this only covers a missed event.
+const FALLBACK_INTERVAL_MS = 5000;
 
-const state = {
-  health: null,
-  info: null,
-  peers: [],
-  discovered: [],
-  debug: null,
-  transfers: [],
-  error: null
-};
-
-let activeRoute = "dashboard";
-let lastDigest = "";
-let requestSeq = 0;
-// A forced notify must survive being superseded by a newer request.
-let pendingForceNotify = false;
-let timer = null;
+const state = { health: null, snapshot: null, error: null };
 const listeners = new Set();
+let running = null;
+let again = false;
+let lastSeen = "";
 
-export function setActiveRoute(routeId) {
-  activeRoute = routeId || "dashboard";
-}
-
-export function getSnapshot() {
+export function getState() {
   return state;
 }
 
 export function subscribe(listener) {
   listeners.add(listener);
-  return () => listeners.delete(listener);
 }
 
-function notify() {
-  for (const listener of listeners) {
-    listener(state);
+/** Reads the agent's state; calls made meanwhile share one follow-up read. */
+export function refresh() {
+  if (running) {
+    again = true;
+    return running;
   }
-}
-
-function stableDigest({ health, info, peers, discovered, debug, transfers }) {
-  const stableDiscovered = Array.isArray(discovered)
-    ? discovered.map(({ last_seen_epoch_s: _, ...rest }) => rest)
-    : discovered;
-  // Only the fields the pages read: counters, recent events and modifier
-  // state change every poll and would re-render for nothing.
-  const platform = debug?.platform;
-  const stableDebug = debug
-    ? {
-        active_connection_ids: debug.active_connection_ids,
-        input_recovery_active: debug.input_recovery_active,
-        platform: platform && {
-          input_desktop_is_default: platform.input_desktop_is_default,
-          capture_thread_running: platform.capture_thread_running,
-          block_mouse: platform.block_mouse,
-          block_keyboard: platform.block_keyboard
-        }
-      }
-    : debug;
-  return JSON.stringify({
-    health,
-    info,
-    peers,
-    discovered: stableDiscovered,
-    debug: stableDebug,
-    transfers
+  running = read().finally(() => {
+    running = null;
+    if (again) {
+      again = false;
+      refresh();
+    }
   });
+  return running;
 }
 
-export async function refreshNow({ forceNotify = false } = {}) {
-  const seq = ++requestSeq;
-  pendingForceNotify = pendingForceNotify || forceNotify;
+async function read() {
   try {
-    const health = await invoke("get_runtime_health");
-    if (seq !== requestSeq) return state;
-
-    state.health = health;
+    state.health = await invoke("get_runtime_health");
+    state.snapshot = state.health.agentOk ? await invoke("get_snapshot") : null;
     state.error = null;
-
-    if (health && !health.agentOk) {
-      const digest = JSON.stringify({ health });
-      if (pendingForceNotify || digest !== lastDigest) {
-        pendingForceNotify = false;
-        lastDigest = digest;
-        notify();
-      }
-      return state;
-    }
-
-    const needDiscovered = ["dashboard", "pairing", "devices", "layout"].includes(activeRoute);
-    const needDebug = ["dashboard", "devices", "layout", "settings"].includes(activeRoute);
-    const needTransfers = activeRoute === "dashboard";
-
-    const [info, peers, discovered, debug, transfers] = await Promise.all([
-      invoke("get_info"),
-      invoke("get_peers"),
-      needDiscovered ? invoke("get_discovered") : Promise.resolve(state.discovered),
-      needDebug ? invoke("get_input_debug") : Promise.resolve(state.debug),
-      needTransfers ? invoke("get_transfer_activity") : Promise.resolve(state.transfers)
-    ]);
-    if (seq !== requestSeq) return state;
-
-    state.info = info;
-    state.peers = peers;
-    state.discovered = discovered;
-    state.debug = debug;
-    state.transfers = transfers;
-
-    const digest = stableDigest(state);
-    if (pendingForceNotify || digest !== lastDigest) {
-      pendingForceNotify = false;
-      lastDigest = digest;
-      notify();
-    }
   } catch (error) {
-    if (seq !== requestSeq) return state;
     state.error = error;
-    // The next good snapshot may equal the last one; it must still notify
-    // so the error UI clears.
-    lastDigest = "";
-    pendingForceNotify = false;
-    console.error(error);
+  }
+  const seen = JSON.stringify(state, (key, value) => (key === "last_seen_epoch_s" ? undefined : value));
+  if (seen !== lastSeen) {
+    lastSeen = seen;
     notify();
   }
-  return state;
 }
 
-export function startPolling() {
-  if (timer) return;
-  refreshNow({ forceNotify: true });
-  timer = setInterval(() => {
-    refreshNow();
-  }, POLL_INTERVAL_MS);
+export function notify() {
+  for (const listener of listeners) listener(state);
+}
+
+export function start() {
+  onStateChanged(refresh);
+  refresh();
+  setInterval(refresh, FALLBACK_INTERVAL_MS);
+  // A window that was hidden in the tray catches up at once.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refresh();
+  });
 }

@@ -1,146 +1,195 @@
-import { invoke, showToast } from "../api.js";
-import {
-  channelPill,
-  emptyState,
-  inputChannelChip,
-  renderDeviceCard,
-  statusPill
-} from "../components/ui.js";
+import { invoke } from "../api.js";
 import { t } from "../i18n.js";
-import { refreshNow } from "../store.js";
-import { $, discoveredAddress, effectiveInputMode, escapeHtml, shareSettings } from "../utils.js";
+import { refresh } from "../store.js";
+import { $, attempt, discoveredAddress, escapeHtml, explain, h, ownAddress, setHtml, showToast } from "../utils.js";
 
-let clickHandler = null;
+const CODE_LENGTH = 6;
+const CODE_LIFETIME_S = 300;
 
-export function mount(container) {
-  container.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1 class="page-title" data-i18n="nav.devices">Devices</h1>
-        <p class="page-meta" data-i18n="devices.pageMeta">Available devices first, saved pairings below.</p>
-      </div>
-      <div class="button-row">
-        <button id="refresh-devices" class="button" data-i18n="common.refresh">Refresh</button>
-        <a href="#pairing" class="button primary" data-i18n="devices.pairManually">Pair manually</a>
-      </div>
+let latest = null;
+/** Outlives a visit to another page: the code stays valid meanwhile. */
+let code = null;
+let countdown = null;
+let connecting = false;
+
+export function mount(view) {
+  view.innerHTML = `
+    <div class="columns">
+      <section class="panel">
+        <h1>${h("connect.title")}</h1>
+        <p>${h("connect.hint")}</p>
+        <div id="nearby"></div>
+        <form id="connect-form">
+          <label for="target">${h("connect.address")}</label>
+          <input id="target" class="input" autocomplete="off" spellcheck="false" placeholder="${h("connect.addressPlaceholder")}"/>
+          <label for="code">${h("connect.code")}</label>
+          <input id="code" class="input code-input" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000 000"/>
+          <button id="connect" class="button primary">${h("connect.connect")}</button>
+          <p id="connect-problem" class="problem" role="alert"></p>
+        </form>
+      </section>
+      <section class="panel">
+        <h1>${h("receive.title")}</h1>
+        <div id="own-code" class="own-code"></div>
+        <button id="make-code" class="button"></button>
+        <dl class="facts">
+          <dt>${h("receive.address")}</dt>
+          <dd><code id="own-address"></code><button id="copy-address" class="button small">${h("receive.copy")}</button></dd>
+        </dl>
+      </section>
     </div>
-
-    <section>
-      <h2 class="section-heading" data-i18n="devices.availableDevices">Available devices</h2>
-      <div id="discovered-devices" class="grid"></div>
-    </section>
-
-    <section class="section">
-      <h2 class="section-heading" data-i18n="devices.savedDevices">Saved devices</h2>
-      <div id="paired-devices" class="grid"></div>
+    <section class="saved">
+      <h2>${h("saved.title")}</h2>
+      <div id="saved"></div>
     </section>`;
 
-  $("refresh-devices")?.addEventListener("click", () => refreshNow({ forceNotify: true }));
-  clickHandler = (event) => {
-    const removeButton = event.target.closest("[data-remove-peer]");
-    if (removeButton) removePeer(removeButton.dataset.removePeer, removeButton);
-  };
-  container.addEventListener("click", clickHandler);
-}
-
-export function unmount(container) {
-  if (clickHandler) {
-    container.removeEventListener("click", clickHandler);
-    clickHandler = null;
-  }
+  $("nearby").addEventListener("click", (event) => {
+    const choice = event.target.closest("[data-address]");
+    if (!choice) return;
+    $("target").value = choice.dataset.address;
+    markChoice();
+    $("code").focus();
+  });
+  $("target").addEventListener("input", markChoice);
+  $("code").addEventListener("input", () => {
+    const digits = $("code").value.replace(/\D/g, "").slice(0, CODE_LENGTH);
+    $("code").value = spaced(digits);
+    if (digits.length === CODE_LENGTH && $("target").value.trim()) connect();
+  });
+  $("connect-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    connect();
+  });
+  $("make-code").addEventListener("click", makeCode);
+  $("copy-address").addEventListener("click", () => attempt(async () => {
+    await navigator.clipboard.writeText($("own-address").textContent);
+    showToast(t("receive.copied"));
+  }));
+  $("saved").addEventListener("click", onSavedClick);
+  renderCode();
 }
 
 export function render(snapshot) {
-  const nearbyContainer = $("discovered-devices");
-  const pairedContainer = $("paired-devices");
-  if (!nearbyContainer || !pairedContainer) return;
+  latest = snapshot;
+  $("own-address").textContent = ownAddress(snapshot);
 
-  if (snapshot.error || !snapshot.info) {
-    if (snapshot.error) {
-      nearbyContainer.innerHTML = emptyState(t("devices.failedAvailable"));
-      pairedContainer.innerHTML = emptyState(t("devices.failedSaved"));
-    }
-    return;
-  }
+  const connected = new Set(snapshot.peers.filter((peer) => peer.connected).map((peer) => peer.device_id));
+  const nearby = snapshot.discovered.filter((device) =>
+    device.device_id !== snapshot.device.device_id && !connected.has(device.device_id));
+  setHtml($("nearby"), nearby.length === 0
+    ? `<p class="empty">${h("connect.searching")}</p>`
+    : `<ul class="choices">${nearby.map((device) => {
+        const address = discoveredAddress(device);
+        return `<li><button class="choice" type="button" data-address="${escapeHtml(address)}">
+          <strong class="truncate">${escapeHtml(device.device_name)}</strong><small>${escapeHtml(address)}</small></button></li>`;
+      }).join("")}</ul>`);
+  markChoice();
 
-  const { peers, discovered, info, debug } = snapshot;
-  const globalSharing = shareSettings(info.share_settings);
-  const trustedIds = new Set(peers.map((peer) => String(peer.device_id ?? "")));
-  const activeIds = new Set(debug?.active_connection_ids ?? []);
-
-  renderDiscoveredDevices(nearbyContainer, discovered, trustedIds);
-  renderPairedDevices(pairedContainer, peers, discovered, activeIds, globalSharing);
+  setHtml($("saved"), snapshot.peers.length === 0
+    ? `<p class="empty">${h("saved.empty")}</p>`
+    : `<ul class="rows">${snapshot.peers.map(savedRow).join("")}</ul>`);
 }
 
-function renderDiscoveredDevices(container, devices, trustedIds) {
-  if (devices.length === 0) {
-    container.innerHTML = emptyState(t("dashboard.noAvailable"));
-    return;
-  }
-
-  container.innerHTML = devices.map((device) => {
-    const address = discoveredAddress(device);
-    const deviceId = String(device.device_id ?? "");
-    const trusted = trustedIds.has(deviceId);
-    const actionsHtml = `
-      ${statusPill(trusted ? t("common.saved") : t("common.available"), trusted ? "good" : "info")}
-      ${trusted
-        ? `<button class="button" disabled>${escapeHtml(t("common.saved"))}</button>`
-        : `<button data-pair-address="${escapeHtml(address)}" class="button primary">${escapeHtml(t("common.pair"))}</button>`}`;
-    return renderDeviceCard({ name: device.device_name, meta: address, actionsHtml });
-  }).join("");
+function savedRow(peer) {
+  const id = escapeHtml(peer.device_id);
+  const status = peer.connected ? "device.connected" : peer.needs_pairing ? "device.pairAgain" : "device.offline";
+  return `
+    <li>
+      <span class="dot ${peer.connected ? "on" : ""}"></span>
+      <div class="row-text"><strong class="truncate">${escapeHtml(peer.device_name)}</strong><small>${h(status)}</small></div>
+      <button class="button" data-control="${id}" ${peer.connected ? "" : "disabled"}>${h("map.control")}</button>
+      <button class="button danger" data-remove="${id}">${h("saved.remove")}</button>
+    </li>`;
 }
 
-function renderPairedDevices(container, peers, discovered, activeIds, globalSharing) {
-  if (peers.length === 0) {
-    container.innerHTML = emptyState(t("devices.noSaved"));
-    return;
+function markChoice() {
+  const target = $("target").value.trim();
+  for (const choice of $("nearby").querySelectorAll(".choice")) {
+    choice.setAttribute("aria-pressed", String(choice.dataset.address === target));
   }
-
-  const discoveredById = new Map(discovered.map((device) => [String(device.device_id ?? ""), device]));
-  const mode = effectiveInputMode(globalSharing);
-
-  container.innerHTML = peers.map((peer) => {
-    const deviceId = String(peer.device_id ?? "");
-    const discoveredPeer = discoveredById.get(deviceId);
-    const connected = activeIds.has(deviceId);
-    const available = Boolean(discoveredPeer);
-    const disabled = !connected || globalSharing.pauseAll || mode === "off";
-    const status = connected
-      ? { label: globalSharing.pauseAll ? t("common.paused") : t("common.connected"), tone: globalSharing.pauseAll ? "warn" : "good" }
-      : available
-        ? { label: t("common.available"), tone: "info" }
-        : { label: t("common.offline"), tone: "danger" };
-    const meta = available
-      ? `${discoveredAddress(discoveredPeer)} - ${deviceId.substring(0, 12)}`
-      : t("devices.savedPairingMeta", { port: peer.port, id: deviceId.substring(0, 12) });
-    const actionsHtml = `
-      ${statusPill(status.label, status.tone)}
-      <button data-control-target="${escapeHtml(deviceId)}" class="button primary" ${disabled ? "disabled" : ""}>${escapeHtml(t("common.control"))}</button>
-      <button data-remove-peer="${escapeHtml(deviceId)}" class="button danger">${escapeHtml(t("common.remove"))}</button>`;
-    const footerHtml = `
-      <div class="channel-list">${channelPill(t("common.clipboard"), globalSharing.shareClipboard)}${inputChannelChip(mode)}</div>
-      <p class="status-line">${escapeHtml(t("devices.sharingManaged"))}</p>`;
-
-    return renderDeviceCard({
-      name: peer.device_name,
-      meta,
-      offline: !connected && !available,
-      actionsHtml,
-      footerHtml
-    });
-  }).join("");
 }
 
-async function removePeer(deviceId, buttonEl = null) {
-  if (!confirm(t("devices.removeConfirm"))) return;
-  if (buttonEl) buttonEl.disabled = true;
+async function connect() {
+  const target = $("target").value.trim();
+  const digits = $("code").value.replace(/\D/g, "");
+  const problem = $("connect-problem");
+  if (connecting) return;
+  if (!target || digits.length !== CODE_LENGTH) {
+    problem.textContent = t(target ? "connect.needCode" : "connect.needTarget");
+    return;
+  }
+  connecting = true;
+  $("connect").disabled = true;
+  problem.textContent = "";
   try {
-    await invoke("remove_peer", { deviceId });
-    await refreshNow({ forceNotify: true });
+    const name = await invoke("pair_outbound", { target, code: digits });
+    showToast(t("connect.done", { name }));
+    await refresh();
+    location.hash = "#home";
   } catch (error) {
-    showToast(t("common.failed", { error }), "danger");
+    if (problem.isConnected) {
+      problem.textContent = explain(error);
+      $("code").value = "";
+      $("code").focus();
+    } else {
+      showToast(explain(error), true);
+    }
   } finally {
-    if (buttonEl && buttonEl.isConnected) buttonEl.disabled = false;
+    connecting = false;
+    const button = $("connect");
+    if (button) button.disabled = false;
+  }
+}
+
+function makeCode() {
+  attempt(async () => {
+    const response = await invoke("generate_pair_code", { ttlSecs: CODE_LIFETIME_S });
+    code = { digits: response.code, expiresAt: response.expires_at_epoch_s };
+    renderCode();
+  });
+}
+
+function renderCode() {
+  clearInterval(countdown);
+  const box = $("own-code");
+  if (!box) return;
+  const left = code ? code.expiresAt - Math.floor(Date.now() / 1000) : 0;
+  $("make-code").textContent = t(left > 0 ? "receive.newCode" : "receive.makeCode");
+  if (left <= 0) {
+    code = null;
+    setHtml(box, "");
+    return;
+  }
+  const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  setHtml(box, `<output>${escapeHtml(spaced(code.digits))}</output><small>${h("receive.expires", { time })}</small>`);
+  countdown = setInterval(renderCode, 1000);
+}
+
+function spaced(digits) {
+  return digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+}
+
+function onSavedClick(event) {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.dataset.control) {
+    attempt(async () => {
+      await invoke("set_control_target", { deviceId: button.dataset.control });
+      await refresh();
+    });
+  } else if (button.classList.contains("armed")) {
+    attempt(async () => {
+      await invoke("remove_peer", { deviceId: button.dataset.remove });
+      await refresh();
+    });
+  } else {
+    // Asks in place: the second press within a few seconds removes it.
+    const name = latest.peers.find((peer) => peer.device_id === button.dataset.remove)?.device_name;
+    button.classList.add("armed");
+    button.textContent = t("saved.removeSure", { name });
+    setTimeout(() => {
+      button.classList.remove("armed");
+      button.textContent = t("saved.remove");
+    }, 4000);
   }
 }

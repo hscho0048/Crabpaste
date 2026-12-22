@@ -50,6 +50,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
     let info = &*(lparam as *const KBDLLHOOKSTRUCT);
     let state = CAPTURE.get_or_init(CaptureState::new);
+    state.note_hook_alive();
     let injected = info.flags & LLKHF_INJECTED != 0;
     if injected && info.dwExtraInfo == CRABPASTE_INJECTION_TAG {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
@@ -106,6 +107,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
     let info = &*(lparam as *const MSLLHOOKSTRUCT);
     let state = CAPTURE.get_or_init(CaptureState::new);
+    state.note_hook_alive();
     if info.flags & LLMHF_INJECTED != 0 && info.dwExtraInfo == CRABPASTE_INJECTION_TAG {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
@@ -118,25 +120,18 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         };
         match wparam as u32 {
             WM_MOUSEMOVE => {
-                if state.take_suppressed_mouse_move(position) {
-                    state.set_mouse_reference(Some(position));
-                    return if should_block_mouse {
-                        1
-                    } else {
-                        CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
-                    };
+                let motion = state.motion_to(position);
+                if motion.predates_jump && !should_block_mouse {
+                    return 1;
                 }
-
-                let previous = state.mouse_reference().unwrap_or(position);
-                let dx = position.x - previous.x;
-                let dy = position.y - previous.y;
-                if dx != 0 || dy != 0 {
-                    state.send(InputEvent::MouseMove { dx, dy }, Some(position));
-                }
-                if should_block_mouse {
-                    state.park_mouse_reference_near_edge();
-                } else {
-                    state.set_mouse_reference(Some(position));
+                if motion.dx != 0 || motion.dy != 0 {
+                    state.send(
+                        InputEvent::MouseMove {
+                            dx: motion.dx,
+                            dy: motion.dy,
+                        },
+                        Some(position),
+                    );
                 }
             }
             WM_LBUTTONDOWN => state.send(

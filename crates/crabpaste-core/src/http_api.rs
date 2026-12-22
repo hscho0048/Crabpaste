@@ -1,7 +1,8 @@
 use crate::agent::AppRuntime;
+use crate::secure::MAX_FRAME_BYTES;
 use crate::types::{
-    GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse, PairRequest,
-    PairResponse, PeerSummary, RemovePeerRequest,
+    GeneratePairCodeRequest, OperationStatus, OutboundPairRequest, PairCodeResponse, PairFinish,
+    PairFinishReply, PairResponse, PairStart, PairStartReply, PeerSummary, RemovePeerRequest,
 };
 use axum::extract::{ws::WebSocketUpgrade, ConnectInfo, Query, Request, State};
 use axum::http::StatusCode;
@@ -22,7 +23,6 @@ type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ErrorBody>)>;
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     device_id: String,
-    token: String,
 }
 
 pub fn router(runtime: AppRuntime) -> Router {
@@ -37,7 +37,8 @@ pub fn router(runtime: AppRuntime) -> Router {
 
     Router::new()
         .route("/health", get(health))
-        .route("/api/pair/request", post(pair_request))
+        .route("/api/pair/start", post(pair_start))
+        .route("/api/pair/finish", post(pair_finish))
         .route("/ws", any(ws_handler))
         .merge(local_routes)
         .with_state(runtime)
@@ -97,12 +98,23 @@ async fn pair_outbound(
         .map_err(internal_error)
 }
 
-async fn pair_request(
+async fn pair_start(
     State(runtime): State<AppRuntime>,
-    Json(request): Json<PairRequest>,
-) -> ApiResult<PairResponse> {
+    Json(request): Json<PairStart>,
+) -> ApiResult<PairStartReply> {
     runtime
-        .accept_pair_request(request)
+        .accept_pair_start(request)
+        .await
+        .map(Json)
+        .map_err(|err| api_error(StatusCode::UNAUTHORIZED, err.to_string()))
+}
+
+async fn pair_finish(
+    State(runtime): State<AppRuntime>,
+    Json(request): Json<PairFinish>,
+) -> ApiResult<PairFinishReply> {
+    runtime
+        .accept_pair_finish(request)
         .await
         .map(Json)
         .map_err(|err| api_error(StatusCode::UNAUTHORIZED, err.to_string()))
@@ -124,17 +136,19 @@ async fn ws_handler(
     Query(query): Query<WsQuery>,
     State(runtime): State<AppRuntime>,
 ) -> Response {
-    if let Err(err) = runtime
-        .authorize_inbound(&query.device_id, &query.token)
-        .await
-    {
-        return api_error(StatusCode::UNAUTHORIZED, err.to_string()).into_response();
-    }
+    let Some(key) = runtime.peer_key(&query.device_id).await else {
+        return api_error(StatusCode::UNAUTHORIZED, "not paired".to_string()).into_response();
+    };
 
     let peer_id = query.device_id.clone();
+    // The handshake on the socket proves who it is; until then and after,
+    // nothing larger than one encrypted frame is accepted.
+    let ws = ws
+        .max_message_size(MAX_FRAME_BYTES)
+        .max_frame_size(MAX_FRAME_BYTES);
     ws.on_upgrade(move |socket| async move {
         if let Err(err) =
-            crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), socket).await
+            crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), key, socket).await
         {
             tracing::warn!(peer = %peer_id, "websocket closed with error: {err}");
         }

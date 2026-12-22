@@ -1,9 +1,10 @@
 //! Control handoff/return state machine and screen-boundary math.
 
 use super::{validate_peer_envelope, AppRuntime};
-use crate::input::{keyboard_enabled, mouse_enabled, CapturedInput, MousePosition};
+use crate::input::{keyboard_enabled, mouse_enabled, MousePosition};
+use crate::layout::{clamp_to_monitors, entry_for_boundary, Crossing};
 use crate::types::{
-    ControlState, InputEvent, OperationStatus, ScreenPosition, ShareSettings, WsEnvelope,
+    ControlState, CursorPoint, OperationStatus, ScreenPosition, ShareSettings, WsEnvelope,
 };
 use crate::util::now_epoch_ms;
 use anyhow::{anyhow, bail, Result};
@@ -11,12 +12,50 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 const CONTROL_HANDOFF_ACK_TIMEOUT_MS: u64 = 1_200;
-const MOUSE_BOUNDARY_PX: i32 = 2;
-pub(super) const RETURN_CURSOR_INSET_PX: i32 = 8;
+/// After a peer failed to take the cursor, pushing against its edge is not
+/// tried again for this long: every attempt holds up all input.
+const HANDOFF_RETRY_DELAY_MS: u64 = 1_500;
 
 impl AppRuntime {
     pub async fn set_control_target(&self, device_id: &str) -> Result<OperationStatus> {
-        self.set_control_target_from_boundary(device_id, None).await
+        self.hand_control_to(device_id, ScreenPosition::Center, None)
+            .await
+    }
+
+    /// Follows the cursor across the edge; remembers peers that do not answer.
+    pub(super) async fn follow_crossing(&self, crossing: &Crossing) -> bool {
+        let peer_id = &crossing.device_id;
+        let now = now_epoch_ms();
+        let waiting = self
+            .inner
+            .routing
+            .inner
+            .lock()
+            .await
+            .handoff_retry_at_ms
+            .get(peer_id)
+            .is_some_and(|retry_at| now < *retry_at);
+        if waiting {
+            return false;
+        }
+        let result = self
+            .hand_control_to(peer_id, crossing.direction, Some(crossing.entry))
+            .await;
+        let mut routing = self.inner.routing.inner.lock().await;
+        match result {
+            Ok(_) => {
+                routing.handoff_retry_at_ms.remove(peer_id);
+                true
+            }
+            Err(err) => {
+                tracing::debug!(target = %peer_id, "failed to move control across the edge: {err:#}");
+                routing.handoff_retry_at_ms.insert(
+                    peer_id.clone(),
+                    now_epoch_ms().saturating_add(HANDOFF_RETRY_DELAY_MS),
+                );
+                false
+            }
+        }
     }
 
     async fn validate_handoff_target(&self, device_id: &str) -> Result<ShareSettings> {
@@ -49,6 +88,7 @@ impl AppRuntime {
         &self,
         device_id: &str,
         boundary: ScreenPosition,
+        entry: Option<CursorPoint>,
         local_settings: &ShareSettings,
     ) -> Result<()> {
         // The ack round trip happens before local routing flips. Keys pressed
@@ -70,7 +110,7 @@ impl AppRuntime {
             .await;
         }
 
-        if let Err(err) = self.send_control_handoff(device_id, boundary).await {
+        if let Err(err) = self.send_control_handoff(device_id, boundary, entry).await {
             tracing::debug!(peer = %device_id, "control handoff failed before local state activation");
             self.clear_input_target(device_id).await;
             if optimistic_keyboard_block {
@@ -86,10 +126,11 @@ impl AppRuntime {
         Ok(())
     }
 
-    pub(super) async fn set_control_target_from_boundary(
+    async fn hand_control_to(
         &self,
         device_id: &str,
-        boundary: Option<ScreenPosition>,
+        boundary: ScreenPosition,
+        entry: Option<CursorPoint>,
     ) -> Result<OperationStatus> {
         let local_settings = self.validate_handoff_target(device_id).await?;
 
@@ -113,12 +154,8 @@ impl AppRuntime {
         self.return_incoming_controllers(ScreenPosition::Center, "outgoing_control_target", false)
             .await;
 
-        self.send_handoff_with_optimistic_block(
-            device_id,
-            boundary.unwrap_or(ScreenPosition::Center),
-            &local_settings,
-        )
-        .await?;
+        self.send_handoff_with_optimistic_block(device_id, boundary, entry, &local_settings)
+            .await?;
 
         let local_settings = self.share_settings().await;
         if local_settings.pause_all || !mouse_enabled(&local_settings) {
@@ -152,6 +189,7 @@ impl AppRuntime {
         source_device_id: String,
         target_device_id: String,
         boundary: ScreenPosition,
+        entry: Option<CursorPoint>,
     ) -> Result<()> {
         let local_id = self.local_id().await;
         if !self.is_trusted_peer(peer_id).await
@@ -179,11 +217,7 @@ impl AppRuntime {
 
         self.set_incoming_control_boundary(peer_id, boundary).await;
 
-        if let Some(bounds) = self.inner.input.screen_bounds() {
-            if let Some(position) = cursor_position_for_crossing(bounds, boundary) {
-                let _ = self.inner.input.set_mouse_position(position);
-            }
-        }
+        self.place_arriving_cursor(boundary, entry);
 
         let ack = WsEnvelope::ControlHandoffAck {
             source_device_id: local_id,
@@ -195,6 +229,17 @@ impl AppRuntime {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// Puts the cursor where it left the other screen. The point comes from a
+    /// peer that may know an outdated display setup, so it is always moved
+    /// onto a real display.
+    fn place_arriving_cursor(&self, boundary: ScreenPosition, entry: Option<CursorPoint>) {
+        let monitors = self.inner.input.monitors();
+        if let Some(point) = entry.or_else(|| entry_for_boundary(&monitors, boundary)) {
+            let (x, y) = clamp_to_monitors(&monitors, point.x, point.y);
+            let _ = self.inner.input.set_mouse_position(MousePosition { x, y });
+        }
     }
 
     pub async fn handle_control_handoff_ack(
@@ -232,6 +277,7 @@ impl AppRuntime {
         &self,
         peer_id: &str,
         boundary: ScreenPosition,
+        entry: Option<CursorPoint>,
     ) -> Result<()> {
         self.remove_incoming_control_boundary(peer_id).await;
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -246,6 +292,7 @@ impl AppRuntime {
             source_device_id: self.local_id().await,
             target_device_id: peer_id.to_string(),
             boundary,
+            entry,
         };
         if let Err(err) = self.send_to_peer(peer_id, envelope).await {
             self.inner
@@ -279,6 +326,7 @@ impl AppRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // Mirrors the wire message.
     pub async fn handle_control_return(
         &self,
         peer_id: &str,
@@ -287,6 +335,7 @@ impl AppRuntime {
         boundary: ScreenPosition,
         destination_device_id: String,
         keyboard_epoch: u64,
+        entry: Option<CursorPoint>,
     ) -> Result<()> {
         let local_id = self.local_id().await;
         if !self.is_trusted_peer(peer_id).await
@@ -333,11 +382,7 @@ impl AppRuntime {
         }
         if self.current_remote_client().await.as_deref() == Some(peer_id) {
             self.set_control_state(ControlState::Local).await;
-            if let Some(bounds) = self.inner.input.screen_bounds() {
-                if let Some(position) = cursor_position_for_crossing(bounds, boundary) {
-                    let _ = self.inner.input.set_mouse_position(position);
-                }
-            }
+            self.place_arriving_cursor(boundary, entry);
         }
 
         Ok(())
@@ -369,6 +414,7 @@ impl AppRuntime {
             .remove(peer_id);
         self.release_injected_inputs_from(peer_id, "peer_control_cancel")
             .await;
+        self.forget_drags_with(peer_id).await;
         self.start_input_recovery_cooldown("peer_control_cancel")
             .await;
 
@@ -377,32 +423,15 @@ impl AppRuntime {
         Ok(())
     }
 
-    pub(super) async fn notify_incoming_controllers_local_mouse_took_over(
-        &self,
-        captured: &CapturedInput,
-    ) {
-        if self.current_remote_client().await.is_some() || !self.has_any_incoming_control().await {
+    /// Our own mouse pushed the shared cursor off this screen while a peer
+    /// was driving it: the cursor is ours from here on.
+    pub(super) async fn take_cursor_from_controllers(&self, boundary: ScreenPosition) {
+        if !self.has_any_incoming_control().await {
             return;
         }
-
-        let Some(bounds) = self.inner.input.screen_bounds() else {
-            return;
-        };
-        let Some(boundary) = captured
-            .mouse_position
-            .and_then(|position| boundary_for_position(bounds, position))
-        else {
-            self.record_input_system_debug(
-                "local_mouse_takeover_ignored",
-                "local mouse movement stayed away from a return boundary",
-            )
-            .await;
-            return;
-        };
-        // This machine's own mouse is now the active cursor: the shared
-        // keyboard destination is here, so the peers must route their
-        // keyboards to us (destination_stays_local). This IS the claim, so
-        // let the throttle skip a duplicate right after.
+        // The shared keyboard destination is here, so the peers must route
+        // their keyboards to us (destination_stays_local). This IS the claim,
+        // so let the throttle skip a duplicate right after.
         self.inner.routing.inner.lock().await.last_claim_sent_ms = now_epoch_ms();
         self.set_keyboard_focus(None).await;
         self.return_incoming_controllers(boundary, "local_mouse_takeover", true)
@@ -437,6 +466,7 @@ impl AppRuntime {
                 boundary,
                 destination_device_id,
                 keyboard_epoch,
+                entry: None,
             };
             // Runs inside the local input hot path (boundary takeover);
             // never await a stalled peer queue here.
@@ -480,62 +510,6 @@ impl AppRuntime {
         }
     }
 
-    pub(super) async fn target_for_boundary(&self, direction: ScreenPosition) -> Option<String> {
-        let state = self.inner.peers.persisted.read().await;
-        let active = self.inner.peers.active_connections.read().await;
-
-        state
-            .config
-            .screen_layouts
-            .iter()
-            .find(|layout| {
-                layout.position == direction
-                    && active.contains_key(&layout.device_id)
-                    && state
-                        .trusted_peers
-                        .iter()
-                        .any(|peer| peer.device_id == layout.device_id)
-            })
-            .map(|layout| layout.device_id.clone())
-    }
-
-    pub(super) async fn maybe_return_control_at_boundary(
-        &self,
-        source_peer_id: &str,
-        event: &InputEvent,
-    ) {
-        let Some(position) = self.inner.input.current_mouse_position() else {
-            return;
-        };
-        let Some(bounds) = self.inner.input.screen_bounds() else {
-            return;
-        };
-
-        let entry_boundary = self.incoming_control_boundary(source_peer_id).await;
-        let boundary = match entry_boundary {
-            Some(ScreenPosition::Center) | None => boundary_for_position(bounds, position),
-            Some(entry_boundary) => {
-                return_boundary_for_incoming_mouse(bounds, position, event, entry_boundary)
-            }
-        };
-        let Some(boundary) = boundary else {
-            return;
-        };
-        let should_return = match entry_boundary {
-            Some(ScreenPosition::Center) | None => self
-                .target_for_boundary(boundary)
-                .await
-                .as_deref()
-                .is_some_and(|target_id| target_id == source_peer_id),
-            Some(entry_boundary) => boundary == opposite_boundary(entry_boundary),
-        };
-        if !should_return {
-            return;
-        }
-
-        self.finish_boundary_return(source_peer_id, boundary).await;
-    }
-
     /// The peer's cursor is leaving this screen through a boundary: mouse
     /// ownership goes home with it, and since the active mouse location is
     /// now the peer, THIS machine's keyboard follows it there too.
@@ -543,6 +517,7 @@ impl AppRuntime {
         &self,
         source_peer_id: &str,
         boundary: ScreenPosition,
+        entry: Option<CursorPoint>,
     ) {
         let envelope = WsEnvelope::ControlReturn {
             source_device_id: self.local_id().await,
@@ -550,6 +525,7 @@ impl AppRuntime {
             boundary,
             destination_device_id: source_peer_id.to_string(),
             keyboard_epoch: self.bump_keyboard_epoch(source_peer_id).await,
+            entry,
         };
         if let Err(err) = self.send_to_peer(source_peer_id, envelope).await {
             tracing::debug!(peer = %source_peer_id, "failed to return control: {err:#}");
@@ -559,117 +535,5 @@ impl AppRuntime {
             self.set_keyboard_focus(Some(source_peer_id.to_string()))
                 .await;
         }
-    }
-}
-
-pub(super) fn boundary_for_position(
-    bounds: crate::input::ScreenBounds,
-    position: MousePosition,
-) -> Option<ScreenPosition> {
-    let left = bounds.x;
-    let top = bounds.y;
-    let right = bounds.right();
-    let bottom = bounds.bottom();
-    if position.x <= left + MOUSE_BOUNDARY_PX {
-        Some(ScreenPosition::Left)
-    } else if position.x >= right.saturating_sub(MOUSE_BOUNDARY_PX) {
-        Some(ScreenPosition::Right)
-    } else if position.y <= top + MOUSE_BOUNDARY_PX {
-        Some(ScreenPosition::Top)
-    } else if position.y >= bottom.saturating_sub(MOUSE_BOUNDARY_PX) {
-        Some(ScreenPosition::Bottom)
-    } else {
-        None
-    }
-}
-
-pub(super) fn return_boundary_for_incoming_mouse(
-    bounds: crate::input::ScreenBounds,
-    position: MousePosition,
-    event: &InputEvent,
-    entry_boundary: ScreenPosition,
-) -> Option<ScreenPosition> {
-    let direct_boundary = boundary_for_position(bounds, position);
-    let expected_boundary = opposite_boundary(entry_boundary);
-    if direct_boundary == Some(expected_boundary) || entry_boundary == ScreenPosition::Center {
-        return direct_boundary;
-    }
-
-    let InputEvent::MouseMove { dx, dy } = event else {
-        return direct_boundary;
-    };
-    if motion_points_to_boundary(expected_boundary, *dx, *dy)
-        && position_near_boundary(bounds, position, expected_boundary, RETURN_CURSOR_INSET_PX)
-    {
-        Some(expected_boundary)
-    } else {
-        direct_boundary
-    }
-}
-
-pub(super) fn motion_points_to_boundary(boundary: ScreenPosition, dx: i32, dy: i32) -> bool {
-    match boundary {
-        ScreenPosition::Left => dx < 0,
-        ScreenPosition::Right => dx > 0,
-        ScreenPosition::Top => dy < 0,
-        ScreenPosition::Bottom => dy > 0,
-        ScreenPosition::Center => false,
-    }
-}
-
-pub(super) fn position_near_boundary(
-    bounds: crate::input::ScreenBounds,
-    position: MousePosition,
-    boundary: ScreenPosition,
-    margin_px: i32,
-) -> bool {
-    let right = bounds.right();
-    let bottom = bounds.bottom();
-    match boundary {
-        ScreenPosition::Left => position.x <= bounds.x + margin_px,
-        ScreenPosition::Right => position.x >= right.saturating_sub(margin_px),
-        ScreenPosition::Top => position.y <= bounds.y + margin_px,
-        ScreenPosition::Bottom => position.y >= bottom.saturating_sub(margin_px),
-        ScreenPosition::Center => false,
-    }
-}
-
-pub(super) fn cursor_position_for_crossing(
-    bounds: crate::input::ScreenBounds,
-    source_boundary: ScreenPosition,
-) -> Option<MousePosition> {
-    let right = bounds.right();
-    let bottom = bounds.bottom();
-    let inset_x = RETURN_CURSOR_INSET_PX.min(bounds.width.saturating_sub(1));
-    let inset_y = RETURN_CURSOR_INSET_PX.min(bounds.height.saturating_sub(1));
-
-    match opposite_boundary(source_boundary) {
-        ScreenPosition::Left => Some(MousePosition {
-            x: bounds.x + inset_x,
-            y: bounds.y + bounds.height.saturating_sub(1) / 2,
-        }),
-        ScreenPosition::Right => Some(MousePosition {
-            x: right.saturating_sub(inset_x),
-            y: bounds.y + bounds.height.saturating_sub(1) / 2,
-        }),
-        ScreenPosition::Top => Some(MousePosition {
-            x: bounds.x + bounds.width.saturating_sub(1) / 2,
-            y: bounds.y + inset_y,
-        }),
-        ScreenPosition::Bottom => Some(MousePosition {
-            x: bounds.x + bounds.width.saturating_sub(1) / 2,
-            y: bottom.saturating_sub(inset_y),
-        }),
-        ScreenPosition::Center => None,
-    }
-}
-
-pub(super) fn opposite_boundary(boundary: ScreenPosition) -> ScreenPosition {
-    match boundary {
-        ScreenPosition::Left => ScreenPosition::Right,
-        ScreenPosition::Right => ScreenPosition::Left,
-        ScreenPosition::Top => ScreenPosition::Bottom,
-        ScreenPosition::Bottom => ScreenPosition::Top,
-        ScreenPosition::Center => ScreenPosition::Center,
     }
 }

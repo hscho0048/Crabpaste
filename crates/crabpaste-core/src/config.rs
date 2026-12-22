@@ -1,4 +1,4 @@
-use crate::types::{ScreenLayout, ShareSettings, TrustedPeer};
+use crate::types::{InputTuning, ScreenLayout, ShareSettings, TrustedPeer};
 use crate::util::{now_epoch_s, sanitize_dns_label};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -18,6 +18,11 @@ pub struct AppConfig {
     /// Scales mouse motion sent to a peer, in percent (100 = 1:1).
     #[serde(default = "default_mouse_speed_percent")]
     pub mouse_speed_percent: u32,
+    #[serde(default)]
+    pub tuning: InputTuning,
+    /// Closing the window keeps sharing alive in the tray.
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
     #[serde(default)]
     pub share_settings: ShareSettings,
     #[serde(default)]
@@ -42,7 +47,15 @@ pub struct AppPaths {
     pub state_file: PathBuf,
 }
 
+/// Overrides the settings folder, e.g. to run a second instance for testing.
+const CONFIG_DIR_ENV: &str = "CRABPASTE_CONFIG_DIR";
+
 pub fn app_paths() -> Result<AppPaths> {
+    if let Some(root) = std::env::var_os(CONFIG_DIR_ENV).filter(|dir| !dir.is_empty()) {
+        let root = PathBuf::from(root);
+        let state_file = root.join("state.json");
+        return Ok(AppPaths { root, state_file });
+    }
     let dirs = ProjectDirs::from("io", "crabpaste", "crabpaste")
         .context("could not determine platform config directory")?;
     let root = dirs.config_dir().to_path_buf();
@@ -103,6 +116,15 @@ fn default_mouse_speed_percent() -> u32 {
     100
 }
 
+fn default_close_to_tray() -> bool {
+    true
+}
+
+/// Timestamp of settings nobody has touched yet. Anything a user really set
+/// on another machine is newer, so pairing a fresh install never overwrites
+/// the established machine's settings with defaults.
+const UNTOUCHED_SETTINGS_EPOCH_S: u64 = 1;
+
 pub fn default_state() -> PersistedState {
     let hostname = hostname::get()
         .ok()
@@ -122,10 +144,12 @@ pub fn default_state() -> PersistedState {
             poll_interval_ms: 600,
             allow_images: true,
             mouse_speed_percent: default_mouse_speed_percent(),
+            tuning: InputTuning::default(),
+            close_to_tray: default_close_to_tray(),
             share_settings: ShareSettings::default(),
-            share_settings_updated_at_epoch_s: now,
+            share_settings_updated_at_epoch_s: UNTOUCHED_SETTINGS_EPOCH_S,
             screen_layouts: Vec::new(),
-            screen_layouts_updated_at_epoch_s: now,
+            screen_layouts_updated_at_epoch_s: UNTOUCHED_SETTINGS_EPOCH_S,
         },
         trusted_peers: Vec::new(),
         created_at_epoch_s: now,

@@ -1,5 +1,4 @@
 use anyhow::{anyhow, Result};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rand::Rng;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,12 +20,6 @@ pub fn now_epoch_ms() -> u64 {
 pub fn random_pair_code() -> String {
     let mut rng = rand::thread_rng();
     format!("{:06}", rng.gen_range(0..1_000_000u32))
-}
-
-pub fn random_token(bytes: usize) -> String {
-    let mut rng = rand::thread_rng();
-    let data: Vec<u8> = (0..bytes).map(|_| rng.gen()).collect();
-    URL_SAFE_NO_PAD.encode(data)
 }
 
 pub fn sanitize_dns_label(input: &str) -> String {

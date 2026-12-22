@@ -12,7 +12,8 @@ mod platform {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        FindWindowW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        SW_SHOW,
     };
 
     pub struct SingleInstanceGuard(usize);
@@ -56,10 +57,19 @@ mod platform {
     /// best effort (SetForegroundWindow may be denied by focus-stealing rules,
     /// which must not be mistaken for a stale process).
     fn focus_existing_window() -> bool {
+        // The class keeps an Explorer window of a folder called Crabpaste from
+        // being taken for the app.
+        let class = wide_null("Tauri Window");
         let title = wide_null("Crabpaste");
-        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
         if hwnd.is_null() {
             return false;
+        }
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            // Closed to the tray.
+            unsafe {
+                ShowWindow(hwnd, SW_SHOW);
+            }
         }
         if unsafe { IsIconic(hwnd) } != 0 {
             unsafe {

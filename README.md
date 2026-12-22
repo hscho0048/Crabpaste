@@ -11,9 +11,11 @@ Crabpaste는 같은 LAN 안의 Windows PC 여러 대에서 클립보드, 마우�
 - 같은 LAN 안의 주변 기기 자동 발견
 - 6자리 코드 기반 기기 페어링
 - 텍스트 및 PNG 이미지 클립보드 공유
-- 마우스와 키보드 입력 공유
-- Screen Layout 기반 방향 배치
-- 연결 가능 기기와 저장된 기기 분리 표시
+- 마우스와 키보드 입력 공유 (키보드는 커서가 있는 PC로)
+- 모니터 크기와 배율까지 반영하는 픽셀 단위 화면 배치
+- 파일·폴더를 끌어서 PC 사이 이동 (양방향, 진행률, 취소)
+- 트레이 상주, Windows 시작 시 실행
+- 키보드, 마우스, 클립보드, 파일 모두 암호화 전송
 - 한국어/영어 UI 언어 선택
 - Windows x64 및 Windows ARM64 MSI 빌드
 
@@ -38,16 +40,20 @@ GitHub Releases에서 PC 아키텍처에 맞는 MSI를 내려받아 모든 PC에
 ## 사용 방법
 
 1. 공유할 모든 PC에서 Crabpaste를 실행합니다.
-2. 연결을 받을 PC에서 `Pairing > Receive`로 이동해 6자리 코드를 생성합니다.
-3. 연결할 PC에서 `Pairing > Connect`로 이동합니다.
+2. 연결을 받을 PC의 `기기`에서 `코드 만들기`를 누릅니다.
+3. 연결할 PC에서 `기기`로 이동합니다.
 4. 주변 기기가 보이면 선택하고, 보이지 않으면 `IP:port`를 직접 입력합니다.
 5. 6자리 코드를 입력해 페어링합니다.
-6. `Sharing` 화면에서 클립보드, 키보드, 마우스 공유 설정을 켭니다.
-7. `Screen Layout`에서 연결 가능한 기기를 위/아래/왼쪽/오른쪽에 배치합니다.
+6. `홈`의 지도에서 PC를 실제 책상 위치대로 끌어 놓습니다.
+7. 마우스를 화면 끝으로 밀면 넘어갑니다. `Ctrl+Alt+L`로 바로 돌아옵니다.
+
+파일은 끌고 화면 끝을 넘어가 원하는 폴더 위에 놓습니다. 폴더 창이 아니면 `다운로드\Crabpaste`에 저장됩니다.
+
+0.4.0부터 암호화 때문에 이전 버전과 연결되지 않습니다. 모든 PC를 업데이트하고 한 번 다시 연결하세요. 다른 PC는 모두 이 PC 화면에 맞닿게 배치하며, 다른 PC끼리 바로 넘어갈 수는 없습니다.
 
 ## UI 언어
 
-앱 안에서 `Sharing` 화면으로 이동한 뒤 `App language`에서 `한국어` 또는 `English`를 선택할 수 있습니다. 선택한 언어는 현재 PC에 저장되며 다음 실행 때도 유지됩니다.
+`설정`의 `언어`에서 `한국어` 또는 `English`를 선택할 수 있습니다. 선택한 언어는 현재 PC에 저장되며 다음 실행 때도 유지됩니다.
 
 ## 빌드
 
@@ -75,20 +81,20 @@ target\aarch64-pc-windows-msvc\release\crabpaste-tauri.exe
 Windows x64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.3 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.4.0 -OutDir dist
 ```
 
 Windows ARM64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.3 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.4.0 -OutDir dist
 ```
 
 결과물:
 
 ```text
-dist\crabpaste-tauri-0.3.3-x64.msi
-dist\crabpaste-tauri-0.3.3-arm64.msi
+dist\crabpaste-tauri-0.4.0-x64.msi
+dist\crabpaste-tauri-0.4.0-arm64.msi
 ```
 
 ## GitHub Release
@@ -96,8 +102,8 @@ dist\crabpaste-tauri-0.3.3-arm64.msi
 `v*` 태그를 push하면 GitHub Actions가 Windows x64/ARM64 MSI를 빌드해 GitHub Release asset으로 업로드합니다.
 
 ```powershell
-git tag v0.3.3
-git push origin v0.3.3
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 ## 개발 검증
@@ -128,13 +134,13 @@ docs/                          배포, 개인정보, 법적 문서
 - 두 PC가 같은 LAN에 있는지 확인합니다.
 - VPN 또는 모바일 핫스팟이 실제 LAN 주소보다 우선되는지 확인합니다.
 - Windows 방화벽에서 Crabpaste 네트워크 접근을 허용합니다.
-- 자동 발견이 안 되면 `Pairing > Connect`에서 `IP:port`를 직접 입력합니다.
+- 자동 발견이 안 되면 `기기`에서 `IP:port`를 직접 입력합니다.
 
 키보드/마우스가 동작하지 않으면:
 
 - 두 PC 모두 최신 빌드를 실행 중인지 확인합니다.
 - Crabpaste를 관리자 권한으로 실행합니다.
-- `Sharing`에서 입력 모드가 꺼져 있지 않은지 확인합니다.
+- `홈`에서 마우스와 키보드가 켜져 있는지 확인합니다.
 - 대상 PC가 현재 연결 가능 상태인지 확인합니다.
 
 ## 라이선스

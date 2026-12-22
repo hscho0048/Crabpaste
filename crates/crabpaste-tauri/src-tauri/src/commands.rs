@@ -1,10 +1,10 @@
-use crate::AppState;
+use crate::{tray, AppState};
 use crabpaste_core::types::{
-    DiscoveredPeer, GeneratePairCodeRequest, InputDebugSnapshot, LocalAgentInfo,
-    OutboundPairRequest, PairCodeResponse, PeerSummary, PreferenceUpdate, ScreenLayout,
-    TransferActivity,
+    AppSnapshot, GeneratePairCodeRequest, InputDebugSnapshot, OutboundPairRequest,
+    PairCodeResponse, PlacedDevice, PreferenceUpdate,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,18 +26,8 @@ pub fn get_runtime_health(state: State<'_, AppState>) -> RuntimeHealth {
 }
 
 #[tauri::command]
-pub async fn get_info(state: State<'_, AppState>) -> Result<LocalAgentInfo, String> {
-    Ok(state.runtime()?.local_info().await)
-}
-
-#[tauri::command]
-pub async fn get_peers(state: State<'_, AppState>) -> Result<Vec<PeerSummary>, String> {
-    Ok(state.runtime()?.trusted_peers().await)
-}
-
-#[tauri::command]
-pub async fn get_discovered(state: State<'_, AppState>) -> Result<Vec<DiscoveredPeer>, String> {
-    Ok(state.runtime()?.discovered_list().await)
+pub async fn get_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+    Ok(state.runtime()?.snapshot().await)
 }
 
 #[tauri::command]
@@ -94,10 +84,34 @@ pub async fn get_input_debug(state: State<'_, AppState>) -> Result<InputDebugSna
 }
 
 #[tauri::command]
-pub async fn get_transfer_activity(
-    state: State<'_, AppState>,
-) -> Result<Vec<TransferActivity>, String> {
-    Ok(state.runtime()?.transfer_activity().await)
+pub async fn cancel_transfer(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let status = state
+        .runtime()?
+        .cancel_transfer(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(status.message)
+}
+
+/// Opens the folder received files are in. Only folders this machine chose
+/// itself can be opened; the page passes no path.
+#[tauri::command]
+pub async fn open_transfer_folder(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let folder = state
+        .runtime()?
+        .transfer_destination(&id)
+        .await
+        .filter(|folder| folder.is_dir())
+        .ok_or_else(|| "folder not found".to_string())?;
+    #[cfg(windows)]
+    let opener = "explorer.exe";
+    #[cfg(not(windows))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg(folder)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -124,14 +138,62 @@ pub async fn set_control_target(
 }
 
 #[tauri::command]
-pub async fn update_screen_layouts(
+pub async fn preview_placement(
     state: State<'_, AppState>,
-    layouts: Vec<ScreenLayout>,
-) -> Result<String, String> {
-    let status = state
+    device_id: String,
+    x: i32,
+    y: i32,
+    align: bool,
+) -> Result<PlacedDevice, String> {
+    state
         .runtime()?
-        .update_screen_layouts(layouts)
+        .preview_placement(&device_id, x, y, align)
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(status.message)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn place_device(
+    state: State<'_, AppState>,
+    device_id: String,
+    x: i32,
+    y: i32,
+    align: bool,
+) -> Result<PlacedDevice, String> {
+    state
+        .runtime()?
+        .place_device(&device_id, x, y, align)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn unplace_device(state: State<'_, AppState>, device_id: String) -> Result<(), String> {
+    state
+        .runtime()?
+        .unplace_device(&device_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The page knows the chosen language; the tray menu follows it.
+#[tauri::command]
+pub fn set_tray_labels(app: AppHandle, labels: tray::TrayLabels) -> Result<(), String> {
+    tray::set_labels(&app, &labels).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let autostart = app.autolaunch();
+    if enabled {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    }
+    .map_err(|e| e.to_string())
 }

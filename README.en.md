@@ -11,9 +11,11 @@ After pairing two PCs, you can move control to another device from the screen ed
 - Automatic nearby device discovery on the same LAN
 - 6-digit code based pairing
 - Text and PNG image clipboard sharing
-- Mouse and keyboard input sharing
-- Directional Screen Layout for control handoff
-- Separate views for available devices and saved pairings
+- Mouse and keyboard input sharing (the keyboard follows the cursor)
+- Pixel-level screen arrangement that knows display sizes and scaling
+- Drag files and folders between PCs, both ways, with progress and cancel
+- Stays in the tray, optional start with Windows
+- Keyboard, mouse, clipboard and files are all sent encrypted
 - Korean and English app language selection
 - Windows x64 and Windows ARM64 MSI builds
 
@@ -38,16 +40,20 @@ After installation, launch `Crabpaste` from the Start menu.
 ## How To Use
 
 1. Run Crabpaste on every PC you want to share.
-2. On the receiving PC, open `Pairing > Receive` and generate a 6-digit code.
-3. On the connecting PC, open `Pairing > Connect`.
+2. On the receiving PC, open `Devices` and press `Create code`.
+3. On the connecting PC, open `Devices`.
 4. Pick a nearby device, or enter `IP:port` manually if discovery does not show it.
 5. Enter the 6-digit code to pair.
-6. Open `Sharing` and enable clipboard, keyboard, or mouse sharing.
-7. Open `Screen Layout` and place available devices above, below, left, or right.
+6. On the `Home` map, drag the PC to where it stands on your desk.
+7. Push the mouse past the edge to cross. `Ctrl+Alt+L` brings it back.
+
+Drag files past the edge and drop them on a folder. Anywhere else they go to `Downloads\Crabpaste`.
+
+Because of encryption, 0.4.0 does not connect to older versions. Update every PC and connect them once more. Every other PC must touch this PC's screens; crossing directly between two other PCs is not supported.
 
 ## App Language
 
-Open the `Sharing` screen and choose `한국어` or `English` from `App language`. The selected language is saved on the current PC and is kept across app restarts.
+Choose `한국어` or `English` under `Settings > Language`. The selected language is saved on the current PC and is kept across app restarts.
 
 ## Build
 
@@ -75,20 +81,20 @@ target\aarch64-pc-windows-msvc\release\crabpaste-tauri.exe
 Windows x64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.3.3 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target x86_64-pc-windows-msvc -Version 0.4.0 -OutDir dist
 ```
 
 Windows ARM64 MSI:
 
 ```powershell
-.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.3.3 -OutDir dist
+.\scripts\build-tauri-msi.ps1 -Target aarch64-pc-windows-msvc -Version 0.4.0 -OutDir dist
 ```
 
 Outputs:
 
 ```text
-dist\crabpaste-tauri-0.3.3-x64.msi
-dist\crabpaste-tauri-0.3.3-arm64.msi
+dist\crabpaste-tauri-0.4.0-x64.msi
+dist\crabpaste-tauri-0.4.0-arm64.msi
 ```
 
 ## GitHub Release
@@ -96,8 +102,8 @@ dist\crabpaste-tauri-0.3.3-arm64.msi
 Push a `v*` tag to let GitHub Actions build Windows x64/ARM64 MSI installers and upload them as GitHub Release assets.
 
 ```powershell
-git tag v0.3.3
-git push origin v0.3.3
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 ## Development Checks
@@ -128,13 +134,13 @@ If nearby devices do not appear:
 - Make sure both PCs are on the same LAN.
 - Check whether a VPN or mobile hotspot is taking priority over the actual LAN address.
 - Allow Crabpaste through Windows Firewall.
-- If discovery still fails, enter `IP:port` manually from `Pairing > Connect`.
+- If discovery still fails, enter `IP:port` manually in `Devices`.
 
 If keyboard or mouse sharing does not work:
 
 - Make sure both PCs are running the latest build.
 - Run Crabpaste as administrator.
-- Make sure input mode is enabled in `Sharing`.
+- Make sure mouse and keyboard are on in `Home`.
 - Make sure the target PC is currently available.
 
 ## License

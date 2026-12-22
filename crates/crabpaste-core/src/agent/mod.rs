@@ -1,40 +1,45 @@
 use crate::clipboard::{ClipboardCommand, ClipboardWorkerHandle};
 use crate::config::{save_state, AppPaths, PersistedState};
-#[cfg(test)]
-use crate::file_transfer::IncomingTransfer;
 use crate::input::{InputBackend, SystemInputBackend};
+use crate::secure::PeerKey;
 use crate::shell_drop::{ShellDropBackend, SystemShellDropBackend};
 use crate::types::{
-    ClipItem, ControlState, DeviceCard, DiscoveredPeer, InputEvent, LocalAgentInfo,
-    OperationStatus, PeerSummary, PreferenceUpdate, ScreenLayout, ScreenPosition, ShareSettings,
-    TransferActivity, WsEnvelope, PROTOCOL_VERSION,
+    ClipItem, ControlState, DeviceCard, DiscoveredPeer, InputEvent, InputTuning, LocalAgentInfo,
+    MonitorInfo, MouseButton, OperationStatus, PeerSummary, PreferenceUpdate, ScreenPosition,
+    ShareSettings, TransferActivity, WsEnvelope, EDGE_RESISTANCE_MAX_PX, PROTOCOL_VERSION,
 };
 use crate::util::{choose_primary_address, local_lan_address, now_epoch_s};
 use anyhow::{anyhow, Result};
-use chacha20poly1305::ChaCha20Poly1305;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc::Sender as StdSender, Arc};
-use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, RwLock};
 
 const DISCOVERED_PEER_TTL_SECS: u64 = 180;
 pub(crate) const PEER_MESSAGE_QUEUE_CAPACITY: usize = 512;
+/// File data waits in its own short queue, behind everything else.
+pub(crate) const PEER_BULK_QUEUE_CAPACITY: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct OutboundPlan {
     pub peer_id: String,
     pub address: String,
     pub port: u16,
-    pub outbound_token: String,
+}
+
+#[derive(Clone)]
+pub(super) struct Connection {
+    id: u64,
+    pub(super) tx: mpsc::Sender<WsEnvelope>,
+    bulk_tx: mpsc::Sender<WsEnvelope>,
 }
 
 pub(super) struct PeerRegistry {
     pub(super) persisted: RwLock<PersistedState>,
     pub(super) discovered: RwLock<HashMap<String, DiscoveredPeer>>,
-    pub(super) active_connections: RwLock<HashMap<String, (u64, mpsc::Sender<WsEnvelope>)>>,
+    pub(super) active_connections: RwLock<HashMap<String, Connection>>,
     next_connection_id: AtomicU64,
     pub(super) connecting: Mutex<HashSet<String>>,
-    pub(super) ciphers: RwLock<HashMap<String, ChaCha20Poly1305>>,
 }
 
 impl PeerRegistry {
@@ -45,7 +50,6 @@ impl PeerRegistry {
             active_connections: RwLock::new(HashMap::new()),
             next_connection_id: AtomicU64::new(1),
             connecting: Mutex::new(HashSet::new()),
-            ciphers: RwLock::new(HashMap::new()),
         }
     }
 }
@@ -58,8 +62,16 @@ pub(in crate::agent) struct RoutingInner {
     /// decision seen.
     pub(in crate::agent) keyboard_epoch: (u64, String),
     pub(in crate::agent) incoming_control_boundaries: HashMap<String, ScreenPosition>,
-    /// `(window_start_ms, accumulated_px)` of local motion toward a claim.
-    pub(in crate::agent) claim_motion: (u64, u32),
+    /// `(window_start_ms, net dx, net dy)` of local motion toward a claim.
+    pub(in crate::agent) claim_motion: (u64, i32, i32),
+    /// `(last_push_ms, accumulated_px)` against a screen edge.
+    pub(in crate::agent) edge_push: (u64, u32),
+    /// Peers that did not answer a handoff, and until when to leave them be.
+    pub(in crate::agent) handoff_retry_at_ms: HashMap<String, u64>,
+    /// Buttons of this machine's own mouse that are down right now.
+    pub(in crate::agent) held_buttons: HashSet<MouseButton>,
+    /// Shift and Ctrl keys physically held here, with their KeyDown.
+    pub(in crate::agent) held_modifiers: HashMap<input_control::HeldInputKey, InputEvent>,
     pub(in crate::agent) last_claim_sent_ms: u64,
     pub(in crate::agent) last_local_key_ms: u64,
     pub(in crate::agent) input_recovery_until_ms: u64,
@@ -114,6 +126,7 @@ impl InputPipelineState {
 pub(in crate::agent) struct FileTransferManager {
     pub(in crate::agent) file_drag_state: Mutex<file_drag::FileDragState>,
     pub(in crate::agent) incoming_file_transfers: Mutex<HashMap<String, transfer::IncomingSlot>>,
+    pub(in crate::agent) outgoing_file_transfers: Mutex<HashMap<String, transfer::OutgoingSlot>>,
     pub(in crate::agent) file_drop_destinations:
         Mutex<HashMap<String, file_drag::PendingDropDestination>>,
     pub(in crate::agent) recent_drop_grants: Mutex<HashMap<String, u64>>,
@@ -125,6 +138,7 @@ impl FileTransferManager {
         Self {
             file_drag_state: Mutex::new(file_drag::FileDragState::default()),
             incoming_file_transfers: Mutex::new(HashMap::new()),
+            outgoing_file_transfers: Mutex::new(HashMap::new()),
             file_drop_destinations: Mutex::new(HashMap::new()),
             recent_drop_grants: Mutex::new(HashMap::new()),
             transfer_activity: Mutex::new(VecDeque::new()),
@@ -156,6 +170,9 @@ struct InnerState {
     clipboard_tx: StdSender<ClipboardCommand>,
     input: Arc<dyn InputBackend>,
     shell_drop: Arc<dyn ShellDropBackend>,
+    announced_monitors: Mutex<Vec<MonitorInfo>>,
+    /// Counts state changes the UI may care about.
+    changes: watch::Sender<u64>,
 }
 
 #[derive(Clone)]
@@ -163,18 +180,19 @@ pub struct AppRuntime {
     inner: Arc<InnerState>,
 }
 
+mod arrangement;
 mod clipboard_sync;
 mod control_handoff;
-mod crypto;
 mod debug;
 mod file_drag;
 mod input_control;
 mod pairing;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 mod transfer;
-
-use control_handoff::opposite_boundary;
+#[cfg(test)]
+mod two_machines_tests;
 
 impl AppRuntime {
     pub fn new(
@@ -211,6 +229,8 @@ impl AppRuntime {
                 clipboard_tx: clipboard.apply_tx,
                 input,
                 shell_drop,
+                announced_monitors: Mutex::new(Vec::new()),
+                changes: watch::channel(0).0,
             }),
         }
     }
@@ -232,7 +252,7 @@ impl AppRuntime {
 
     pub async fn local_card(&self) -> DeviceCard {
         let config = self.inner.peers.persisted.read().await.config.clone();
-        device_card_from_config(config)
+        device_card_from_config(config, self.inner.input.monitors())
     }
 
     pub async fn set_actual_listen_port(&self, port: u16) {
@@ -243,7 +263,7 @@ impl AppRuntime {
         let state = self.inner.peers.persisted.read().await.clone();
         let control_status = self.control_status().await;
         LocalAgentInfo {
-            device: device_card_from_config(state.config.clone()),
+            device: device_card_from_config(state.config.clone(), self.inner.input.monitors()),
             bind_addr: format!("{}:{}", state.config.listen_addr, state.config.listen_port),
             poll_interval_ms: state.config.poll_interval_ms,
             mouse_speed_percent: state.config.mouse_speed_percent,
@@ -275,24 +295,6 @@ impl AppRuntime {
         peers
     }
 
-    pub async fn update_screen_layouts(
-        &self,
-        layouts: Vec<ScreenLayout>,
-    ) -> Result<OperationStatus> {
-        {
-            let mut state = self.inner.peers.persisted.write().await;
-            state.config.screen_layouts = layouts;
-            state.config.screen_layouts_updated_at_epoch_s = now_epoch_s();
-            state.updated_at_epoch_s = now_epoch_s();
-        }
-        self.save_snapshot().await?;
-        self.broadcast_local_hello().await;
-        Ok(OperationStatus {
-            ok: true,
-            message: "screen layouts updated".to_string(),
-        })
-    }
-
     pub(super) async fn save_snapshot(&self) -> Result<()> {
         let paths = self.inner.paths.clone();
         let snapshot = self.inner.peers.persisted.read().await.clone();
@@ -301,12 +303,45 @@ impl AppRuntime {
             .unwrap_or_else(|err| Err(anyhow!("save_state task panicked: {err}")))
     }
 
+    pub async fn closes_to_tray(&self) -> bool {
+        self.inner.peers.persisted.read().await.config.close_to_tray
+    }
+
+    /// Resolves whenever something the UI shows may have changed.
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.inner.changes.subscribe()
+    }
+
+    pub(super) fn notify_changed(&self) {
+        self.inner
+            .changes
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
     async fn broadcast_local_hello(&self) {
         let envelope = WsEnvelope::Hello {
             device: self.local_card().await,
             keyboard_epoch: self.current_keyboard_epoch().await,
         };
         self.broadcast(envelope, None).await;
+        self.notify_changed();
+    }
+
+    /// Peers place this machine by its displays, so tell them when a display
+    /// is connected, removed or rearranged.
+    async fn announce_changed_monitors(&self) {
+        let monitors = self.inner.input.monitors();
+        let changed = {
+            let mut announced = self.inner.announced_monitors.lock().await;
+            let changed = *announced != monitors && !monitors.is_empty();
+            if changed {
+                *announced = monitors;
+            }
+            changed
+        };
+        if changed {
+            self.broadcast_local_hello().await;
+        }
     }
 
     pub async fn update_local_preferences(
@@ -353,29 +388,37 @@ impl AppRuntime {
         })
     }
 
-    pub async fn authorize_inbound(&self, peer_id: &str, token: &str) -> Result<()> {
-        let state = self.inner.peers.persisted.read().await;
-        let peer = state
+    /// Key of a paired machine; without one it cannot connect.
+    pub(crate) async fn peer_key(&self, peer_id: &str) -> Option<PeerKey> {
+        self.inner
+            .peers
+            .persisted
+            .read()
+            .await
             .trusted_peers
             .iter()
             .find(|peer| peer.device_id == peer_id)
-            .ok_or_else(|| anyhow!("unknown peer {peer_id}"))?;
-
-        if peer.expected_inbound_token == token {
-            Ok(())
-        } else {
-            Err(anyhow!("invalid websocket token for peer {peer_id}"))
-        }
+            .and_then(|peer| peer.key.clone())
     }
 
     pub async fn register_connection(&self, peer_id: String, tx: mpsc::Sender<WsEnvelope>) -> u64 {
+        self.register_connection_with_bulk(peer_id, tx.clone(), tx)
+            .await
+    }
+
+    pub async fn register_connection_with_bulk(
+        &self,
+        peer_id: String,
+        tx: mpsc::Sender<WsEnvelope>,
+        bulk_tx: mpsc::Sender<WsEnvelope>,
+    ) -> u64 {
         self.inner
             .input_pipeline
             .recent_input_packets
             .lock()
             .await
             .remove(&peer_id);
-        let conn_id = self
+        let id = self
             .inner
             .peers
             .next_connection_id
@@ -385,14 +428,15 @@ impl AppRuntime {
             .active_connections
             .write()
             .await
-            .insert(peer_id, (conn_id, tx));
-        conn_id
+            .insert(peer_id, Connection { id, tx, bulk_tx });
+        self.notify_changed();
+        id
     }
 
     pub async fn unregister_connection_session(&self, peer_id: &str, conn_id: u64) {
         let removed = {
             let mut conns = self.inner.peers.active_connections.write().await;
-            if conns.get(peer_id).is_some_and(|(id, _)| *id == conn_id) {
+            if conns.get(peer_id).is_some_and(|conn| conn.id == conn_id) {
                 conns.remove(peer_id);
                 true
             } else {
@@ -422,24 +466,8 @@ impl AppRuntime {
             .lock()
             .await
             .remove(peer_id);
-        let stale_transfers = {
-            let mut transfers = self.inner.transfers.incoming_file_transfers.lock().await;
-            let ids = transfers
-                .iter()
-                .filter(|(_, slot)| slot.source_peer_id == peer_id)
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>();
-            ids.into_iter()
-                .filter_map(|id| transfers.remove(&id).map(|slot| slot.transfer))
-                .collect::<Vec<_>>()
-        };
-        transfer::discard_incoming(stale_transfers).await;
-        self.inner
-            .transfers
-            .file_drop_destinations
-            .lock()
-            .await
-            .remove(peer_id);
+        self.abort_transfers_with(peer_id).await;
+        self.forget_drags_with(peer_id).await;
         self.inner
             .transfers
             .recent_drop_grants
@@ -450,6 +478,7 @@ impl AppRuntime {
             .await;
         self.clear_connecting(peer_id).await;
         self.clear_input_target(peer_id).await;
+        self.notify_changed();
     }
 
     pub async fn has_active_connection(&self, peer_id: &str) -> bool {
@@ -475,11 +504,27 @@ impl AppRuntime {
     }
 
     pub async fn send_heartbeats(&self) {
-        let peers = self.inner.peers.active_connections.read().await.clone();
         let envelope = WsEnvelope::Ping { ts: now_epoch_s() };
-        for (_, (_, sender)) in peers {
-            let _ = sender.send(envelope.clone()).await;
+        for connection in self.connections().await.into_values() {
+            // A stalled peer must not hold up the others; its next heartbeat
+            // comes soon enough.
+            let _ = connection.tx.try_send(envelope.clone());
         }
+        self.announce_changed_monitors().await;
+    }
+
+    async fn connections(&self) -> HashMap<String, Connection> {
+        self.inner.peers.active_connections.read().await.clone()
+    }
+
+    async fn connection(&self, peer_id: &str) -> Option<Connection> {
+        self.inner
+            .peers
+            .active_connections
+            .read()
+            .await
+            .get(peer_id)
+            .cloned()
     }
 
     pub async fn desired_outbound_plans(&self) -> Vec<OutboundPlan> {
@@ -492,7 +537,7 @@ impl AppRuntime {
         let mut plans = Vec::new();
 
         for peer in &state.trusted_peers {
-            if local_id.as_str() >= peer.device_id.as_str() {
+            if peer.key.is_none() || local_id.as_str() >= peer.device_id.as_str() {
                 continue;
             }
             if active.contains_key(&peer.device_id) || connecting.contains(&peer.device_id) {
@@ -509,7 +554,6 @@ impl AppRuntime {
                     peer_id: peer.device_id.clone(),
                     address,
                     port: peer.port,
-                    outbound_token: peer.outbound_token.clone(),
                 });
             }
         }
@@ -518,16 +562,29 @@ impl AppRuntime {
     }
 
     pub async fn send_to_peer(&self, peer_id: &str, envelope: WsEnvelope) -> Result<()> {
-        let sender = self
-            .inner
-            .peers
-            .active_connections
-            .read()
+        let connection = self
+            .connection(peer_id)
             .await
-            .get(peer_id)
-            .map(|(_, tx)| tx.clone())
             .ok_or_else(|| anyhow!("peer is not connected"))?;
-        sender
+        connection
+            .tx
+            .send(envelope)
+            .await
+            .map_err(|_| anyhow!("failed to queue websocket message"))
+    }
+
+    /// Queues file data behind all other traffic to the peer.
+    pub(super) async fn send_bulk_to_peer(
+        &self,
+        peer_id: &str,
+        envelope: WsEnvelope,
+    ) -> Result<()> {
+        let connection = self
+            .connection(peer_id)
+            .await
+            .ok_or_else(|| anyhow!("peer is not connected"))?;
+        connection
+            .bulk_tx
             .send(envelope)
             .await
             .map_err(|_| anyhow!("failed to queue websocket message"))
@@ -542,9 +599,8 @@ impl AppRuntime {
             .await
             .trusted_peers
             .clone();
-        let peers = self.inner.peers.active_connections.read().await.clone();
 
-        for (peer_id, (_, sender)) in peers {
+        for (peer_id, connection) in self.connections().await {
             if exclude_peer_id == Some(peer_id.as_str()) {
                 continue;
             }
@@ -565,7 +621,14 @@ impl AppRuntime {
                 }
             }
 
-            let _ = sender.send(envelope.clone()).await;
+            if matches!(envelope, WsEnvelope::Clipboard { .. }) {
+                // Images can be large: they wait behind the input, and not
+                // in front of whoever is relaying them.
+                let envelope = envelope.clone();
+                tokio::spawn(async move { connection.bulk_tx.send(envelope).await });
+            } else {
+                let _ = connection.tx.send(envelope.clone()).await;
+            }
         }
     }
 
@@ -617,17 +680,20 @@ impl AppRuntime {
             .any(|peer| peer.device_id == peer_id)
     }
 
-    pub(super) async fn try_send_to_peer(&self, peer_id: &str, envelope: WsEnvelope) -> bool {
-        let sender = self
-            .inner
+    pub(super) async fn tuning(&self) -> InputTuning {
+        self.inner
             .peers
-            .active_connections
+            .persisted
             .read()
             .await
-            .get(peer_id)
-            .map(|(_, tx)| tx.clone());
-        match sender {
-            Some(sender) => sender.try_send(envelope).is_ok(),
+            .config
+            .tuning
+            .clone()
+    }
+
+    pub(super) async fn try_send_to_peer(&self, peer_id: &str, envelope: WsEnvelope) -> bool {
+        match self.connection(peer_id).await {
+            Some(connection) => connection.tx.try_send(envelope).is_ok(),
             None => false,
         }
     }
@@ -639,6 +705,7 @@ impl AppRuntime {
             .write()
             .await
             .insert(peer.device_id.clone(), peer);
+        self.notify_changed();
     }
 
     pub async fn remove_discovered_by_fullname(&self, fullname: &str) {
@@ -648,12 +715,15 @@ impl AppRuntime {
             .write()
             .await
             .retain(|_, peer| peer.service_fullname != fullname);
+        self.notify_changed();
     }
 
     pub async fn note_peer_hello(&self, device: DeviceCard) -> Result<()> {
         let mut changed = false;
         let mut local_share_changed = false;
         let mut local_layout_changed = false;
+        let local_monitors = self.inner.input.monitors();
+        let peer_monitors = crate::layout::sane_monitors(&device.monitors);
         {
             let mut state = self.inner.peers.persisted.write().await;
             // An unpaired device must not rewrite our settings or layout.
@@ -668,11 +738,13 @@ impl AppRuntime {
                 || peer.port != device.listen_port
                 || peer.supports_images != device.supports_images
                 || peer.share_settings != device.share_settings
+                || peer.monitors != peer_monitors
             {
                 peer.device_name = device.device_name.clone();
                 peer.port = device.listen_port;
                 peer.supports_images = device.supports_images;
                 peer.share_settings = device.share_settings.clone();
+                peer.monitors = peer_monitors;
                 if device.advertised_address.is_some() {
                     peer.host_hint = device.advertised_address.clone();
                 }
@@ -691,23 +763,7 @@ impl AppRuntime {
                 changed = true;
             }
 
-            let remote_layout_is_newer = device.screen_layouts_updated_at_epoch_s
-                > state.config.screen_layouts_updated_at_epoch_s;
-            let local_id = state.config.device_id.clone();
-            let remote_layout_targets_local = device.screen_layouts.iter().any(|layout| {
-                layout.device_id == local_id && layout.position != ScreenPosition::Center
-            });
-            if (remote_layout_is_newer || remote_layout_targets_local)
-                && apply_mirrored_layout(
-                    &mut state.config.screen_layouts,
-                    &device,
-                    local_id.as_str(),
-                )
-            {
-                state.config.screen_layouts_updated_at_epoch_s = state
-                    .config
-                    .screen_layouts_updated_at_epoch_s
-                    .max(device.screen_layouts_updated_at_epoch_s);
+            if arrangement::adopt_peer_layout(&mut state.config, &device, &local_monitors) {
                 state.updated_at_epoch_s = now_epoch_s();
                 local_layout_changed = true;
                 changed = true;
@@ -723,6 +779,7 @@ impl AppRuntime {
             if local_share_changed || local_layout_changed {
                 self.broadcast_local_hello().await;
             }
+            self.notify_changed();
         }
         Ok(())
     }
@@ -790,55 +847,6 @@ impl AppRuntime {
             .contains_key(id)
     }
 
-    pub(super) async fn incoming_transfer_dest_for_test(
-        &self,
-        id: &str,
-    ) -> Option<std::path::PathBuf> {
-        let guard = self.inner.transfers.incoming_file_transfers.lock().await;
-        guard
-            .get(id)
-            .and_then(|slot| slot.transfer.lock().ok().map(|g| g.destination_dir.clone()))
-    }
-
-    pub(super) async fn insert_incoming_transfer_for_test(
-        &self,
-        id: &str,
-        transfer: IncomingTransfer,
-    ) {
-        self.inner
-            .transfers
-            .incoming_file_transfers
-            .lock()
-            .await
-            .insert(
-                id.to_string(),
-                transfer::IncomingSlot {
-                    source_peer_id: transfer.source_peer_id.clone(),
-                    transfer: Arc::new(std::sync::Mutex::new(transfer)),
-                },
-            );
-    }
-
-    pub(super) async fn insert_drop_destination_for_test(
-        &self,
-        peer_id: &str,
-        directory: std::path::PathBuf,
-        expires_at_ms: u64,
-    ) {
-        self.inner
-            .transfers
-            .file_drop_destinations
-            .lock()
-            .await
-            .insert(
-                peer_id.to_string(),
-                file_drag::PendingDropDestination {
-                    directory,
-                    expires_at_ms,
-                },
-            );
-    }
-
     pub(super) async fn insert_drop_grant_for_test(&self, peer_id: &str, expires_at_ms: u64) {
         self.inner
             .transfers
@@ -857,10 +865,11 @@ impl AppRuntime {
             .is_empty()
     }
 
-    pub(in crate::agent) async fn file_drag_state_for_test(
-        &self,
-    ) -> tokio::sync::MutexGuard<'_, file_drag::FileDragState> {
-        self.inner.transfers.file_drag_state.lock().await
+    /// Whether the peer was sent this press and not yet its release.
+    pub(super) async fn holds_on_peer_for_test(&self, event: &InputEvent) -> bool {
+        let key = input_control::held_input_key(event).unwrap();
+        let held = self.inner.input_pipeline.held_input_releases.lock().await;
+        held.contains_key(&key)
     }
 
     pub(super) async fn locally_reinjected_keys_empty_for_test(&self) -> bool {
@@ -938,6 +947,39 @@ fn apply_local_preference_update(
         }
     }
 
+    update_field(
+        &mut state.config.tuning.edge_resistance_px,
+        update
+            .edge_resistance_px
+            .map(|px| px.min(EDGE_RESISTANCE_MAX_PX)),
+        "edge_resistance_px",
+        &mut changed,
+    );
+    update_field(
+        &mut state.config.tuning.ease_edges,
+        update.ease_edges,
+        "ease_edges",
+        &mut changed,
+    );
+    update_field(
+        &mut state.config.tuning.match_display_scale,
+        update.match_display_scale,
+        "match_display_scale",
+        &mut changed,
+    );
+    update_field(
+        &mut state.config.tuning.keyboard_follow,
+        update.keyboard_follow,
+        "keyboard_follow",
+        &mut changed,
+    );
+    update_field(
+        &mut state.config.close_to_tray,
+        update.close_to_tray,
+        "close_to_tray",
+        &mut changed,
+    );
+
     share_changed |= update_field(
         &mut state.config.share_settings.share_clipboard,
         update.share_clipboard,
@@ -1005,38 +1047,10 @@ fn update_field<T: PartialEq>(
     false
 }
 
-fn apply_mirrored_layout(
-    layouts: &mut Vec<ScreenLayout>,
-    remote_device: &DeviceCard,
-    local_id: &str,
-) -> bool {
-    let mirrored = remote_device
-        .screen_layouts
-        .iter()
-        .find(|layout| layout.device_id == local_id && layout.position != ScreenPosition::Center)
-        .map(|layout| ScreenLayout {
-            device_id: remote_device.device_id.clone(),
-            device_name: remote_device.device_name.clone(),
-            position: opposite_boundary(layout.position),
-            width: layout.width,
-            height: layout.height,
-            dpi_scale: layout.dpi_scale,
-            is_primary: false,
-        });
-
-    let before = layouts.clone();
-    if let Some(mirrored) = mirrored {
-        layouts.retain(|layout| {
-            layout.device_id != mirrored.device_id && layout.position != mirrored.position
-        });
-        layouts.push(mirrored);
-    } else {
-        layouts.retain(|layout| layout.device_id != remote_device.device_id);
-    }
-    *layouts != before
-}
-
-fn device_card_from_config(config: crate::config::AppConfig) -> DeviceCard {
+fn device_card_from_config(
+    config: crate::config::AppConfig,
+    monitors: Vec<MonitorInfo>,
+) -> DeviceCard {
     DeviceCard {
         device_id: config.device_id,
         device_name: config.device_name,
@@ -1048,5 +1062,6 @@ fn device_card_from_config(config: crate::config::AppConfig) -> DeviceCard {
         share_settings_updated_at_epoch_s: config.share_settings_updated_at_epoch_s,
         screen_layouts: config.screen_layouts,
         screen_layouts_updated_at_epoch_s: config.screen_layouts_updated_at_epoch_s,
+        monitors,
     }
 }

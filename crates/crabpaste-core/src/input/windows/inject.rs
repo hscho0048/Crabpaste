@@ -1,16 +1,18 @@
+use super::display::{current_mouse_position, cursor_confined, monitors, virtual_screen_rect};
 use super::keymap::vk_from_key_name;
 use super::CRABPASTE_INJECTION_TAG;
+use crate::layout::clamp_to_monitors;
 use crate::types::{InputEvent, MouseButton};
 use anyhow::{anyhow, Result};
 use std::mem::size_of;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU,
-    VK_RSHIFT, VK_RWIN,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
@@ -30,9 +32,7 @@ pub fn inject_event(event: &InputEvent) -> Result<()> {
             scan_code,
             extended,
         } => send_key(key, *scan_code, *extended, true),
-        InputEvent::MouseMove { dx, dy } => {
-            send_mouse(*dx, *dy, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE)
-        }
+        InputEvent::MouseMove { dx, dy } => move_cursor_by(*dx, *dy),
         InputEvent::MouseButtonDown { button } => send_mouse_button(button, false),
         InputEvent::MouseButtonUp { button } => send_mouse_button(button, true),
         InputEvent::MouseWheel { delta_x, delta_y } => {
@@ -45,6 +45,38 @@ pub fn inject_event(event: &InputEvent) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Moves the cursor by exactly this many pixels. The sender's motion already
+/// went through its pointer speed and acceleration; injected as relative
+/// motion, Windows would accelerate it a second time.
+fn move_cursor_by(dx: i32, dy: i32) -> Result<()> {
+    let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
+    let target = current_mouse_position().and_then(|from| {
+        let (left, top, width, height) = virtual_screen_rect()?;
+        let (x, y) = clamp_to_monitors(
+            &monitors(),
+            from.x.saturating_add(dx),
+            from.y.saturating_add(dy),
+        );
+        Some((normalized(x - left, width), normalized(y - top, height)))
+    });
+    match target {
+        // Games that lock the cursor read relative motion instead.
+        Some((x, y)) if !cursor_confined() => send_mouse(
+            x,
+            y,
+            0,
+            flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        ),
+        _ => send_mouse(dx, dy, 0, flags),
+    }
+}
+
+/// Pixel offset as the 0..65536 range SendInput expects; the extra unit makes
+/// Windows round back to the same pixel.
+fn normalized(offset: i32, extent: i32) -> i32 {
+    (i64::from(offset) * 65_536 / i64::from(extent.max(1)) + 1) as i32
 }
 
 fn send_key(key: &str, scan_code: Option<u16>, extended: bool, key_up: bool) -> Result<()> {
