@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// With its header, one chunk still fits into a single encrypted frame.
 pub const FILE_CHUNK_BYTES: usize = 60 * 1024;
@@ -275,6 +276,9 @@ impl IncomingTransfer {
                 .with_context(|| format!("failed to create {}", directory.display()))?;
         }
 
+        // Two transfers ending together must not pick the same free name.
+        static PLACING: Mutex<()> = Mutex::new(());
+        let _placing = PLACING.lock().unwrap_or_else(|err| err.into_inner());
         let mut saved: Vec<PathBuf> = Vec::new();
         for root in &self.roots {
             // Chosen only now: a file may have appeared since the start, and
@@ -609,6 +613,21 @@ mod tests {
         let saved = transfer.finish().unwrap();
         assert_eq!(saved, [dir.join("a (3).txt")]);
         assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn overlapping_transfers_with_the_same_name_keep_both_files() {
+        let dir = TempTestDir::new("overlap");
+        let started = [b"1", b"2"].map(|data| {
+            let mut transfer = prepare(&dir, &[file("a.txt", 1)]).unwrap();
+            transfer.append_chunk("a.txt", 0, data).unwrap();
+            transfer
+        });
+        let threads = started.map(|transfer| std::thread::spawn(|| transfer.finish().unwrap()));
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(names(&dir), ["a (2).txt", "a.txt"]);
     }
 
     #[test]

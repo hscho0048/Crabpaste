@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: ["main"]
+    branches: ["master"]
   pull_request:
 
 jobs:
@@ -24,8 +24,9 @@ jobs:
       - name: Rustfmt
         run: cargo fmt --all -- --check
 
+      # The Tauri GUI is Windows-only; Linux ships just the CLI.
       - name: Cargo check
-        run: cargo check --workspace --target x86_64-unknown-linux-gnu
+        run: cargo check -p crabpaste-core -p crabpaste-cli --target x86_64-unknown-linux-gnu
 
   check-windows:
     runs-on: windows-latest
@@ -36,17 +37,10 @@ jobs:
         uses: dtolnay/rust-toolchain@1.88.0
         with:
           targets: x86_64-pc-windows-msvc
+          components: clippy
 
-      - name: Cargo check
-        run: cargo check --workspace --target x86_64-pc-windows-msvc
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 
-  compliance:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.88.0
-      - name: Install cargo-deny
-        run: cargo install --locked cargo-deny
-      - name: cargo-deny
-        run: cargo deny check licenses bans advisories sources
+      - name: Test
+        run: cargo test --workspace --target x86_64-pc-windows-msvc

@@ -520,3 +520,40 @@ async fn stranger_with_a_known_device_id_cannot_connect() {
 
     link(&left, &right, port).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn huge_clipboard_items_do_not_cost_the_connection() {
+    let [left, right] = connected(vec![TEST_SCREEN], vec![TEST_SCREEN]).await;
+    let received = || {
+        let clipboard = right.clipboard.lock().unwrap();
+        match clipboard.try_recv() {
+            Ok(ClipboardCommand::Apply {
+                item: ClipItem::Text { text },
+            }) => Some(text.len()),
+            _ => None,
+        }
+    };
+    let copy = |len: usize| ClipboardObserved {
+        item: ClipItem::Text {
+            text: "x".repeat(len),
+        },
+        fingerprint: String::new(),
+    };
+
+    // Several times what one websocket frame may hold.
+    let large = 17 * 1024 * 1024;
+    left.runtime
+        .handle_local_clipboard_observed(copy(large))
+        .await;
+    eventually!(received() == Some(large));
+
+    // Beyond our own limit it is skipped, and what follows still arrives.
+    let too_large = crate::secure::MAX_MESSAGE_BYTES;
+    left.runtime
+        .handle_local_clipboard_observed(copy(too_large))
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    left.runtime.handle_local_clipboard_observed(copy(5)).await;
+    eventually!(received() == Some(5));
+    assert!(left.runtime.has_active_connection("b-right").await);
+}

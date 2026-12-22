@@ -12,6 +12,9 @@ unmaintained = "workspace"
 unsound = "all"
 ignore = [
     "RUSTSEC-2024-0429",
+    # rand 0.7 is only a build dependency of tauri-utils (selectors -> phf_codegen);
+    # no compatible fix exists there, and the versions we ship are patched.
+    "RUSTSEC-2026-0097",
 ]
 
 [bans]

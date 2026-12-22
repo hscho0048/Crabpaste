@@ -24,7 +24,7 @@ pub const MAX_FRAME_BYTES: usize = 65_535;
 const TAG_BYTES: usize = 16;
 const SEGMENT_BYTES: usize = MAX_FRAME_BYTES - TAG_BYTES - 1;
 /// Largest message put back together from its segments (clipboard images).
-const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 const FLAG_MORE: u8 = 1;
 const FLAG_BULK: u8 = 2;
