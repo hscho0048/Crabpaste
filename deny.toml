@@ -15,6 +15,10 @@ ignore = [
     # rand 0.7 is only a build dependency of tauri-utils (selectors -> phf_codegen);
     # no compatible fix exists there, and the versions we ship are patched.
     "RUSTSEC-2026-0097",
+    # curve25519-dalek 4.1.3: wrong results only in the AVX-512 backend, which
+    # 4.1.x compiles on nightly alone; we build with stable. spake2 0.4 needs
+    # 4.x. Remove once a stable spake2 supports 5.1 or later.
+    "RUSTSEC-2026-0620",
 ]
 
 [bans]
