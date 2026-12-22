@@ -224,30 +224,65 @@ pub fn finish_transfer(transfer: IncomingTransfer) -> Result<Vec<PathBuf>> {
 
     let mut saved: Vec<PathBuf> = Vec::new();
     for file in &files {
-        if let Err(err) = commit_final_file(file) {
-            // A partially committed transfer must not leave earlier files
-            // behind: roll back what was already moved, then drop the temps.
-            cleanup_temp_paths(&saved);
-            cleanup_temp_paths(&temp_paths);
-            return Err(err);
+        match commit_final_file(file) {
+            Ok(final_path) => saved.push(final_path),
+            Err(err) => {
+                // A partially committed transfer must not leave earlier files
+                // behind: roll back what was already moved, then drop the temps.
+                cleanup_temp_paths(&saved);
+                cleanup_temp_paths(&temp_paths);
+                return Err(err);
+            }
         }
-        saved.push(file.final_path.clone());
     }
     Ok(saved)
 }
 
-fn commit_final_file(file: &IncomingFile) -> Result<()> {
-    if let Some(parent) = file.final_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
+/// Moves a finished temp file into place and returns where it landed.
+fn commit_final_file(file: &IncomingFile) -> Result<PathBuf> {
+    let final_path = reserve_final_path(&file.final_path)?;
+    if let Err(err) = fs::rename(&file.temp_path, &final_path) {
+        let _ = fs::remove_file(&final_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to move {} to {}",
+                file.temp_path.display(),
+                final_path.display()
+            )
+        });
     }
-    fs::rename(&file.temp_path, &file.final_path).with_context(|| {
-        format!(
-            "failed to move {} to {}",
-            file.temp_path.display(),
-            file.final_path.display()
-        )
-    })
+    Ok(final_path)
+}
+
+/// Claims a free name with an empty placeholder. The name planned when the
+/// transfer started may have been taken since (another transfer, the user),
+/// and `rename` silently replaces an existing file.
+fn reserve_final_path(planned: &Path) -> Result<PathBuf> {
+    let parent = planned
+        .parent()
+        .ok_or_else(|| anyhow!("transfer destination has no parent directory"))?;
+    let name = planned
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow!("invalid transfer file name"))?;
+    fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
+
+    let mut used = HashSet::new();
+    loop {
+        let candidate = unique_destination_path(parent, name, &mut used);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("failed to create {}", candidate.display()));
+            }
+        }
+    }
 }
 
 pub fn cleanup_transfer(transfer: IncomingTransfer) {
@@ -603,9 +638,11 @@ mod tests {
             .values()
             .map(|file| file.temp_path.clone())
             .collect::<Vec<_>>();
-        // Sabotage the second commit (sorted order): a non-empty directory
-        // sits where the final file must land, so its rename fails.
-        fs::create_dir_all(dir.join("z-bad.txt").join("occupied")).unwrap();
+        // Sabotage the second commit (sorted order): its parent "directory"
+        // is a regular file, so the final file cannot be created.
+        fs::write(dir.join("z-file"), b"").unwrap();
+        transfer.files.get_mut("z-bad.txt").unwrap().final_path =
+            dir.join("z-file").join("z-bad.txt");
 
         assert!(finish_transfer(transfer).is_err());
 
@@ -616,6 +653,35 @@ mod tests {
         for temp_path in temp_paths {
             assert!(!temp_path.exists(), "temp files must be cleaned up");
         }
+    }
+
+    #[test]
+    fn overlapping_transfers_with_the_same_name_keep_both_files() {
+        let dir = TempTestDir::new("overlap");
+        let start = |id: &str| {
+            prepare_incoming_transfer(
+                "peer".to_string(),
+                id,
+                dir.to_path_buf(),
+                &[FileTransferFile {
+                    relative_path: "a.txt".to_string(),
+                    size: 1,
+                }],
+            )
+            .unwrap()
+        };
+        let mut first = start("first");
+        let mut second = start("second");
+        append_chunk(first.files.get_mut("a.txt").unwrap(), 0, b"1").unwrap();
+        append_chunk(second.files.get_mut("a.txt").unwrap(), 0, b"2").unwrap();
+
+        let first = finish_transfer(first).unwrap();
+        let second = finish_transfer(second).unwrap();
+
+        assert_eq!(first, vec![dir.join("a.txt")]);
+        assert_eq!(second, vec![dir.join("a (2).txt")]);
+        assert_eq!(fs::read(&first[0]).unwrap(), b"1");
+        assert_eq!(fs::read(&second[0]).unwrap(), b"2");
     }
 
     #[test]

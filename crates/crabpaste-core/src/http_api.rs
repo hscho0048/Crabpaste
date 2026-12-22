@@ -132,14 +132,16 @@ async fn ws_handler(
     }
 
     let peer_id = query.device_id.clone();
-    ws.on_upgrade(move |socket| async move {
-        if let Err(err) =
-            crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), socket).await
-        {
-            tracing::warn!(peer = %peer_id, "websocket closed with error: {err}");
-        }
-    })
-    .into_response()
+    ws.max_message_size(crate::peer::MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(crate::peer::MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            if let Err(err) =
+                crate::peer::handle_inbound_socket(runtime.clone(), peer_id.clone(), socket).await
+            {
+                tracing::warn!(peer = %peer_id, "websocket closed with error: {err}");
+            }
+        })
+        .into_response()
 }
 
 fn api_error(status: StatusCode, message: String) -> (StatusCode, Json<ErrorBody>) {

@@ -5,7 +5,15 @@ use anyhow::{Context, Result};
 use axum::extract::ws::{Message as AxumMessage, WebSocket};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage, MaybeTlsStream};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{protocol::WebSocketConfig, Message as ClientMessage},
+    MaybeTlsStream,
+};
+
+/// Largest envelope either side accepts. Clipboard images travel as a single
+/// frame, and the library's 16 MiB frame default dropped the whole connection.
+pub(crate) const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 enum IncomingFrame {
     Text(String),
@@ -71,7 +79,10 @@ pub async fn connect_outbound(runtime: AppRuntime, plan: OutboundPlan) -> Result
         urlencoding::encode(&local_id),
     );
 
-    let (socket, _) = connect_async(&url)
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WS_MESSAGE_BYTES));
+    let (socket, _) = connect_async_with_config(&url, Some(config), false)
         .await
         .with_context(|| format!("outbound websocket connect failed: {redacted_url}"))?;
 
@@ -272,6 +283,14 @@ async fn open_peer_session(
 
 fn serialize_envelope(envelope: &WsEnvelope) -> Option<String> {
     match serde_json::to_string(envelope) {
+        // The receiver would drop the connection, and remote control with it.
+        Ok(payload) if payload.len() > MAX_WS_MESSAGE_BYTES => {
+            tracing::warn!(
+                bytes = payload.len(),
+                "skipped a message larger than the websocket limit"
+            );
+            None
+        }
         Ok(payload) => Some(payload),
         Err(err) => {
             tracing::warn!("failed to serialize websocket envelope: {err}");

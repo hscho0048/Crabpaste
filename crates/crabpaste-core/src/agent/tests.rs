@@ -2132,6 +2132,162 @@ async fn pairing_accept_and_remove_peer_updates_trusted_peers() {
 }
 
 #[tokio::test]
+async fn pairing_code_is_revoked_after_repeated_wrong_guesses() {
+    let harness = TestHarness::new(InputShareMode::Full);
+    let limit = super::pairing::MAX_PAIR_CODE_FAILURES;
+    let attempt = |pairing_code: &str| {
+        harness.accept_pair_request(crate::types::PairRequest {
+            pairing_code: pairing_code.to_string(),
+            requester_card: peer_card("new-peer"),
+            requester_inbound_token: "peer-outbound".to_string(),
+        })
+    };
+    let request = || crate::types::GeneratePairCodeRequest { ttl_secs: Some(60) };
+
+    // A few typos still leave the code usable.
+    let code = harness.generate_pair_code(request()).await.code;
+    for _ in 1..limit {
+        assert!(attempt("wrong").await.is_err());
+    }
+    assert!(attempt(&code).await.is_ok());
+
+    // One more wrong guess and even the right code is refused.
+    let code = harness.generate_pair_code(request()).await.code;
+    for _ in 0..limit {
+        assert!(attempt("wrong").await.is_err());
+    }
+    assert!(attempt(&code).await.is_err());
+}
+
+/// A clipboard-sharing runtime that trusts exactly one peer, plus everything
+/// its clipboard worker would have been asked to do.
+fn clipboard_runtime(
+    local_id: &str,
+    peer_id: &str,
+    outbound_token: &str,
+    inbound_token: &str,
+) -> (TestHarness, mpsc::Receiver<ClipboardCommand>) {
+    let temp_dir = TempDir::new("clipboard-ws");
+    let share_settings = ShareSettings {
+        share_clipboard: true,
+        ..Default::default()
+    };
+    let mut state = crate::config::default_state();
+    state.config.device_id = local_id.to_string();
+    state.config.share_settings = share_settings.clone();
+    state.trusted_peers.push(TrustedPeer {
+        device_id: peer_id.to_string(),
+        device_name: peer_id.to_string(),
+        port: 45811,
+        supports_images: true,
+        host_hint: None,
+        outbound_token: outbound_token.to_string(),
+        expected_inbound_token: inbound_token.to_string(),
+        paired_at_epoch_s: 1,
+        share_settings,
+    });
+    let (apply_tx, apply_rx) = std::sync::mpsc::channel::<ClipboardCommand>();
+    let (tx, rx) = mpsc::channel(8);
+    std::thread::spawn(move || {
+        while let Ok(command) = apply_rx.recv() {
+            if tx.blocking_send(command).is_err() {
+                break;
+            }
+        }
+    });
+    let input = Arc::new(MockInputBackend::default());
+    let runtime = AppRuntime::with_backends(
+        AppPaths {
+            root: temp_dir.path().to_path_buf(),
+            state_file: temp_dir.path().join("state.json"),
+        },
+        state,
+        ClipboardWorkerHandle { apply_tx },
+        input.clone(),
+        Arc::new(MockShellDropBackend),
+    );
+    let harness = TestHarness {
+        runtime,
+        input,
+        _temp_dir: temp_dir,
+    };
+    (harness, rx)
+}
+
+/// Runs a real server and an outbound client, and checks that a clipboard
+/// item above the library's default 16 MiB frame limit arrives both ways,
+/// and that one above our own limit is skipped without losing the connection.
+#[tokio::test]
+async fn large_clipboard_items_do_not_drop_the_connection() {
+    let next_text = |mut rx: mpsc::Receiver<ClipboardCommand>| async move {
+        let command = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("clipboard item did not arrive");
+        match command {
+            Some(ClipboardCommand::Apply {
+                item: crate::types::ClipItem::Text { text },
+            }) => (text.len(), rx),
+            other => panic!("unexpected clipboard command: {other:?}"),
+        }
+    };
+    let (server, server_rx) = clipboard_runtime(LOCAL_ID, PEER_ID, "to-peer", "to-local");
+    let (client, client_rx) = clipboard_runtime(PEER_ID, LOCAL_ID, "to-local", "to-peer");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = crate::http_api::router(server.runtime.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let serve = tokio::spawn(async move { axum::serve(listener, app).await });
+    let session = tokio::spawn(crate::peer::connect_outbound(
+        client.runtime.clone(),
+        super::OutboundPlan {
+            peer_id: LOCAL_ID.to_string(),
+            address: "127.0.0.1".to_string(),
+            port,
+            outbound_token: "to-local".to_string(),
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !server.has_active_connection(PEER_ID).await
+            || !client.has_active_connection(LOCAL_ID).await
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("peers did not connect");
+
+    let observed = |len: usize| crate::clipboard::ClipboardObserved {
+        item: crate::types::ClipItem::Text {
+            text: "x".repeat(len),
+        },
+        fingerprint: String::new(),
+    };
+    let large = 17 * 1024 * 1024;
+    client
+        .handle_local_clipboard_observed(observed(large))
+        .await;
+    let (len, server_rx) = next_text(server_rx).await;
+    assert_eq!(len, large);
+    server
+        .handle_local_clipboard_observed(observed(large))
+        .await;
+    let (len, _client_rx) = next_text(client_rx).await;
+    assert_eq!(len, large);
+
+    client
+        .handle_local_clipboard_observed(observed(crate::peer::MAX_WS_MESSAGE_BYTES))
+        .await;
+    client.handle_local_clipboard_observed(observed(5)).await;
+    let (len, _server_rx) = next_text(server_rx).await;
+    assert_eq!(len, 5, "the oversized item must be skipped");
+    assert!(!session.is_finished());
+
+    session.abort();
+    serve.abort();
+}
+
+#[tokio::test]
 async fn clipboard_sync_filters_untrusted_and_disallowed_images() {
     let temp_dir = TempDir::new("clipboard-sync");
     let (apply_tx, apply_rx) = std::sync::mpsc::channel::<ClipboardCommand>();

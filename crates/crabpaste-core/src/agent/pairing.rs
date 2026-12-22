@@ -11,6 +11,10 @@ use anyhow::{bail, Context, Result};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+/// Wrong guesses a pairing code survives. It is only 6 digits and the pairing
+/// route is reachable from the whole LAN, so it must not be guessable.
+pub(super) const MAX_PAIR_CODE_FAILURES: u32 = 5;
+
 #[derive(Debug, Clone)]
 struct TargetEndpoint {
     address: String,
@@ -21,6 +25,7 @@ struct TargetEndpoint {
 pub(super) struct ActivePairCode {
     pub(super) code: String,
     pub(super) expires_at_epoch_s: u64,
+    failures: u32,
 }
 
 pub(super) struct PairingManager {
@@ -46,6 +51,7 @@ impl AppRuntime {
         *guard = Some(ActivePairCode {
             code: code.clone(),
             expires_at_epoch_s,
+            failures: 0,
         });
         PairCodeResponse {
             code,
@@ -55,20 +61,28 @@ impl AppRuntime {
 
     async fn consume_pair_code(&self, candidate: &str) -> bool {
         let mut guard = self.inner.pairing.active_pair_code.lock().await;
-        match guard.as_ref() {
-            Some(active)
-                if active.code == candidate && active.expires_at_epoch_s >= now_epoch_s() =>
-            {
-                *guard = None;
-                true
-            }
-            _ => false,
+        let Some(active) = guard.as_mut() else {
+            return false;
+        };
+        if active.expires_at_epoch_s < now_epoch_s() {
+            *guard = None;
+            return false;
         }
+        if active.code == candidate {
+            *guard = None;
+            return true;
+        }
+        active.failures += 1;
+        if active.failures >= MAX_PAIR_CODE_FAILURES {
+            tracing::warn!("pairing code revoked after too many wrong attempts");
+            *guard = None;
+        }
+        false
     }
 
     pub async fn accept_pair_request(&self, req: PairRequest) -> Result<PairResponse> {
         if !self.consume_pair_code(&req.pairing_code).await {
-            bail!("pairing code is invalid or expired");
+            bail!("pairing code is invalid or expired; generate a new code and try again");
         }
 
         let responder_inbound_token = random_token(32);
