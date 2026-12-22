@@ -1,14 +1,14 @@
 //! Keyboard/mouse ownership: local capture, remote injection, routing and
 //! blocking. Invariant: MOUSE LOCATION = KEYBOARD DESTINATION.
 
-use super::control_handoff::boundary_for_position;
 use super::AppRuntime;
 use crate::input::{keyboard_enabled, mouse_enabled, CapturedInput};
+use crate::layout::Crossing;
 use crate::types::{
-    ControlState, ControlStatus, InputEvent, InputPacket, MouseButton, OperationStatus,
-    ScreenPosition, SecureInputPacket, ShareSettings, WsEnvelope,
+    ControlState, ControlStatus, InputEvent, InputPacket, KeyboardFollow, MouseButton,
+    OperationStatus, ScreenPosition, ShareSettings, WsEnvelope,
 };
-use crate::util::{now_epoch_ms, now_epoch_s};
+use crate::util::now_epoch_ms;
 use anyhow::{bail, Result};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -22,12 +22,16 @@ const INPUT_RECOVERY_COOLDOWN_MS: u64 = 2_500;
 const KEYBOARD_CLAIM_THROTTLE_MS: u64 = 300;
 // Claim intent thresholds. Tune on real hardware: a palm brushing the
 // trackpad or a jittery mouse must not steal the keyboard mid-word.
-/// Accumulated local motion (|dx|+|dy|) needed inside one window to claim.
+/// Net local motion (|dx|+|dy|) needed inside one window to claim. Jitter
+/// goes back and forth and adds up to nothing.
 pub(super) const CLAIM_MOTION_THRESHOLD_PX: u32 = 24;
 const CLAIM_MOTION_WINDOW_MS: u64 = 400;
 /// After a local physical key, motion alone does not claim for this long.
 /// Clicks and wheel still claim immediately.
 const CLAIM_TYPING_GUARD_MS: u64 = 500;
+/// Queued messages beyond which mouse motion is merged instead of queued, so
+/// a slow network makes the cursor coarser, not late.
+const MOUSE_BACKLOG_LIMIT: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum HeldInputKey {
@@ -107,6 +111,12 @@ impl AppRuntime {
     }
 
     async fn reset_input_routing(&self, reason: &str) {
+        {
+            // Releases may have happened where we could not see them.
+            let mut routing = self.inner.routing.inner.lock().await;
+            routing.held_modifiers.clear();
+            routing.held_buttons.clear();
+        }
         self.set_routing_targets(ControlState::Local, None).await;
         self.return_incoming_controllers(ScreenPosition::Center, reason, false)
             .await;
@@ -186,19 +196,25 @@ impl AppRuntime {
             .await
             .incoming_control_boundaries
             .insert(peer_id.to_string(), boundary);
+        self.notify_changed();
     }
 
     pub(super) async fn remove_incoming_control_boundary(
         &self,
         peer_id: &str,
     ) -> Option<ScreenPosition> {
-        self.inner
+        let removed = self
+            .inner
             .routing
             .inner
             .lock()
             .await
             .incoming_control_boundaries
-            .remove(peer_id)
+            .remove(peer_id);
+        if removed.is_some() {
+            self.notify_changed();
+        }
+        removed
     }
 
     pub(super) async fn has_incoming_control_boundary(&self, peer_id: &str) -> bool {
@@ -253,10 +269,11 @@ impl AppRuntime {
         &self,
         next: impl FnOnce(&ControlState, &Option<String>) -> (ControlState, Option<String>),
     ) {
-        let (released_mouse_peer, released_keyboard_peer) = {
+        let (released_mouse_peer, released_keyboard_peer, keyboard_moved_to) = {
             let mut routing = self.inner.routing.inner.lock().await;
             let (control_state, keyboard_focus) =
                 next(&routing.control_state, &routing.keyboard_focus);
+            let moved = (routing.keyboard_focus != keyboard_focus).then(|| keyboard_focus.clone());
             let prev_mouse = match &routing.control_state {
                 ControlState::Remote { client_id }
                     if matches!(control_state, ControlState::Local)
@@ -272,16 +289,57 @@ impl AppRuntime {
                 None
             };
             routing.control_state = control_state;
-            (prev_mouse, prev_keyboard)
+            (prev_mouse, prev_keyboard, moved)
         };
 
         if let Some(peer_id) = released_mouse_peer {
             self.release_held_mouse_inputs(&peer_id).await;
+            self.drop_outgoing_drag(Some(&peer_id)).await;
         }
         if let Some(peer_id) = released_keyboard_peer {
             self.release_held_keyboard_inputs(&peer_id).await;
         }
         self.refresh_input_blocking().await;
+        if let Some(destination) = keyboard_moved_to {
+            self.move_held_modifiers(destination).await;
+        }
+        self.notify_changed();
+    }
+
+    /// Shift and Ctrl held while the keyboard changes machines stay held at
+    /// the new destination, so Shift+click works right after crossing. Alt
+    /// and Win are left out: pressing them alone opens menus.
+    fn move_held_modifiers(
+        &self,
+        destination: Option<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let (held, destination) = {
+                let routing = self.inner.routing.inner.lock().await;
+                if routing.keyboard_focus != destination {
+                    // Moved on again meanwhile; that change takes care of it.
+                    return;
+                }
+                (routing.held_modifiers.clone(), destination)
+            };
+            for (key, press) in held {
+                let reinjected = &self.inner.input_pipeline.locally_reinjected_keys;
+                match destination.as_deref() {
+                    Some(peer_id) => {
+                        reinjected.lock().await.remove(&key);
+                        if let Some(release) = release_event_for(&press) {
+                            self.inject_locally(&release).await;
+                        }
+                        self.send_input_event_to_peer(peer_id, press).await;
+                    }
+                    None => {
+                        if self.inject_locally(&press).await {
+                            reinjected.lock().await.insert(key);
+                        }
+                    }
+                }
+            }
+        })
     }
 
     pub(super) async fn set_keyboard_focus(&self, target: Option<String>) {
@@ -290,13 +348,15 @@ impl AppRuntime {
             if guard.keyboard_focus == target {
                 return;
             }
-            std::mem::replace(&mut guard.keyboard_focus, target)
+            std::mem::replace(&mut guard.keyboard_focus, target.clone())
         };
 
         if let Some(peer_id) = previous {
             self.release_held_keyboard_inputs(&peer_id).await;
         }
         self.refresh_input_blocking().await;
+        self.move_held_modifiers(target).await;
+        self.notify_changed();
     }
 
     pub(super) async fn set_control_state(&self, state: ControlState) {
@@ -315,8 +375,10 @@ impl AppRuntime {
         };
         if let Some(peer_id) = previous {
             self.release_held_mouse_inputs(&peer_id).await;
+            self.drop_outgoing_drag(Some(&peer_id)).await;
         }
         self.refresh_input_blocking().await;
+        self.notify_changed();
     }
 
     pub(super) async fn refresh_input_blocking(&self) {
@@ -412,7 +474,7 @@ impl AppRuntime {
         }
 
         if !self
-            .remember_input_sequence(source_peer_id, packet.sequence, packet.timestamp)
+            .remember_input_sequence(source_peer_id, packet.sequence)
             .await
         {
             self.record_input_debug(
@@ -477,6 +539,32 @@ impl AppRuntime {
             sequence = packet.sequence,
             "injecting remote input packet"
         );
+        // Checked before injecting: the motion that leaves this screen moves
+        // the cursor on the peer's screen, not along our edge.
+        if let InputEvent::MouseMove { dx, dy } = packet.event {
+            if let Some(crossing) = self.crossing_out(source_peer_id, dx, dy).await {
+                self.carry_drag_home(source_peer_id).await;
+                self.finish_boundary_return(
+                    source_peer_id,
+                    crossing.direction,
+                    Some(crossing.entry),
+                )
+                .await;
+                return Ok(());
+            }
+        }
+        // The release of a button that went down on the peer's own screen:
+        // it ends a file drag that crossed over. Injecting it alone would be
+        // half a click here.
+        if self
+            .is_foreign_button_release(source_peer_id, &packet.event)
+            .await
+        {
+            if is_left_mouse_up(&packet.event) {
+                self.drop_files_from(source_peer_id).await;
+            }
+            return Ok(());
+        }
         if let Err(err) = self.inner.input.inject_event(&packet.event) {
             self.record_input_debug(
                 "remote_inject_failed",
@@ -491,31 +579,79 @@ impl AppRuntime {
             .await;
         self.track_injected_input(source_peer_id, &packet.event)
             .await;
-        // A release that bypassed the routing gates (no handoff any more)
-        // must not drive drop/boundary logic.
-        let has_handoff = self.has_incoming_control_boundary(source_peer_id).await;
-        if packet.event.is_mouse() && has_handoff {
-            if is_left_mouse_up(&packet.event) {
-                self.capture_incoming_file_drop_destination(source_peer_id)
-                    .await;
-            }
-            // Deliberately no keyboard-state change here: a peer's mouse must
-            // never write THIS machine's keyboard routing (per-source rule).
-            // Our keyboard_focus follows our own control_state only, and
-            // Remote state already rejects all incoming input upstream.
-            self.maybe_return_control_at_boundary(source_peer_id, &packet.event)
-                .await;
-        }
         Ok(())
     }
 
-    pub async fn handle_received_secure_input(
-        &self,
-        source_peer_id: &str,
-        packet: SecureInputPacket,
-    ) -> Result<()> {
-        let packet = self.decrypt_input_packet(source_peer_id, packet).await?;
-        self.handle_received_input(source_peer_id, packet).await
+    /// Finds out whether a peer's mouse motion takes the shared cursor off
+    /// this screen and back to the peer's.
+    async fn crossing_out(&self, peer_id: &str, dx: i32, dy: i32) -> Option<Crossing> {
+        let entered_through = self.incoming_control_boundary(peer_id).await?;
+        let position = self.inner.input.current_mouse_position()?;
+        let from = (position.x, position.y);
+        let to = (from.0.saturating_add(dx), from.1.saturating_add(dy));
+        if self.stays_on_this_desktop(to) {
+            return None;
+        }
+        if !self.peer_buttons_allow_crossing(peer_id).await {
+            return None;
+        }
+        let crossing = self
+            .crossing_home(peer_id, entered_through, from, to)
+            .await?;
+        self.pushes_through_edge(crossing.overshoot)
+            .await
+            .then_some(crossing)
+    }
+
+    fn stays_on_this_desktop(&self, to: (i32, i32)) -> bool {
+        self.inner
+            .input
+            .monitors()
+            .iter()
+            .any(|monitor| monitor.contains(to.0, to.1))
+            || self.inner.input.cursor_confined()
+    }
+
+    /// Leaving mid-selection or while moving a window would drop the button
+    /// halfway; only a file drag may cross with the button down.
+    async fn peer_buttons_allow_crossing(&self, peer_id: &str) -> bool {
+        let held = self
+            .inner
+            .input_pipeline
+            .injected_held_by_peer
+            .lock()
+            .await
+            .get(peer_id)
+            .map(|held| {
+                held.keys()
+                    .filter_map(|key| match key {
+                        HeldInputKey::Mouse(button) => Some(*button),
+                        HeldInputKey::Key { .. } => None,
+                    })
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        held.is_empty()
+            || (held.contains(&MouseButton::Left) && self.inner.shell_drop.is_file_drag_active())
+    }
+
+    async fn is_foreign_button_release(&self, peer_id: &str, event: &InputEvent) -> bool {
+        matches!(event, InputEvent::MouseButtonUp { .. })
+            && !self.releases_injected_input(peer_id, event).await
+    }
+
+    /// Forgets that a peer holds a button here, after we released it.
+    pub(super) async fn forget_injected_button(&self, peer_id: &str, button: MouseButton) {
+        if let Some(held) = self
+            .inner
+            .input_pipeline
+            .injected_held_by_peer
+            .lock()
+            .await
+            .get_mut(peer_id)
+        {
+            held.remove(&HeldInputKey::Mouse(button));
+        }
     }
 
     pub async fn handle_local_input_captured(&self, captured: CapturedInput) {
@@ -528,41 +664,45 @@ impl AppRuntime {
             return;
         }
 
+        self.track_physical_state(&captured.event).await;
         if captured.event.is_keyboard() {
             self.inner.routing.inner.lock().await.last_local_key_ms = now_epoch_ms();
+            if is_escape_down(&captured.event) {
+                self.cancel_drag().await;
+            }
             self.route_captured_key(captured).await;
             return;
         }
 
-        self.handle_local_mouse_captured(captured).await;
+        self.route_local_mouse(captured).await;
     }
 
-    async fn handle_local_mouse_captured(&self, captured: CapturedInput) {
-        let is_left_up = is_left_mouse_up(&captured.event);
-        if is_left_mouse_down(&captured.event) {
-            self.start_file_drag_gesture().await;
-        } else if let InputEvent::MouseMove { dx, dy } = &captured.event {
-            self.track_file_drag_motion(*dx, *dy).await;
-        }
-
-        if captured.event.is_mouse() {
-            self.notify_incoming_controllers_local_mouse_took_over(&captured)
-                .await;
-        }
-
-        // A left-button release ends the drag gesture: it is handed to the
-        // peer that received the mouse, and dropped on every other path.
-        let sent_to = self.route_local_mouse(captured).await;
-        if is_left_up {
-            match sent_to {
-                Some(client_id) => self.finish_file_drag_gesture(&client_id).await,
-                None => self.clear_file_drag_gesture().await,
+    /// Follows which buttons and modifier keys are physically down on this
+    /// machine, wherever their events are routed.
+    async fn track_physical_state(&self, event: &InputEvent) {
+        let mut routing = self.inner.routing.inner.lock().await;
+        match event {
+            InputEvent::MouseButtonDown { button } => {
+                routing.held_buttons.insert(*button);
             }
+            InputEvent::MouseButtonUp { button } => {
+                routing.held_buttons.remove(button);
+            }
+            InputEvent::KeyDown { key, .. } if matches!(key.as_str(), "Shift" | "Control") => {
+                if let Some(key) = held_input_key(event) {
+                    routing.held_modifiers.insert(key, event.clone());
+                }
+            }
+            InputEvent::KeyUp { .. } => {
+                if let Some(key) = held_input_key(event) {
+                    routing.held_modifiers.remove(&key);
+                }
+            }
+            _ => {}
         }
     }
 
-    /// Routes one local mouse event; returns the peer it was sent to, if any.
-    async fn route_local_mouse(&self, captured: CapturedInput) -> Option<String> {
+    async fn route_local_mouse(&self, captured: CapturedInput) {
         let recovery_remaining_ms = self.input_recovery_remaining_ms().await;
         if recovery_remaining_ms > 0 {
             self.record_input_debug(
@@ -572,7 +712,7 @@ impl AppRuntime {
                 Some(format!("input_recovery_cooldown:{recovery_remaining_ms}ms")),
             )
             .await;
-            return None;
+            return;
         }
 
         let settings = self.share_settings().await;
@@ -585,13 +725,22 @@ impl AppRuntime {
             )
             .await;
             self.set_routing_targets(ControlState::Local, None).await;
-            return None;
+            return;
         }
 
-        let current = self.inner.routing.inner.lock().await.control_state.clone();
-        if let ControlState::Remote { client_id } = current {
+        if is_left_mouse_down(&captured.event) {
+            self.drop_outgoing_drag(None).await;
+        }
+        let released_left = is_left_mouse_up(&captured.event);
+        if let Some(client_id) = self.current_remote_client().await {
             self.send_captured_input_to_peer(&client_id, captured).await;
-            return Some(client_id);
+            if released_left {
+                self.send_dragged_files(&client_id).await;
+            }
+            return;
+        }
+        if released_left {
+            self.receive_dropped_files_here().await;
         }
 
         // Our own physical mouse is deliberately moving on our own screen:
@@ -612,28 +761,46 @@ impl AppRuntime {
                 Some("control_state_local".to_string()),
             )
             .await;
-            return None;
+            return;
         }
 
-        let direction = captured.mouse_position.and_then(|position| {
-            self.inner
-                .input
-                .screen_bounds()
-                .and_then(|bounds| boundary_for_position(bounds, position))
-        })?;
-        let target_id = self.target_for_boundary(direction).await?;
-        self.capture_file_drag_candidate(&target_id).await;
-        if let Err(err) = self
-            .set_control_target_from_boundary(&target_id, Some(direction))
-            .await
-        {
-            self.clear_file_drag_gesture().await;
-            tracing::debug!(
-                target = %target_id,
-                "failed to move control to boundary target: {err:#}"
-            );
+        let Some(crossing) = self.crossing_away(&captured).await else {
+            return;
+        };
+        self.take_cursor_from_controllers(crossing.direction).await;
+        if self.follow_crossing(&crossing).await {
+            self.carry_drag_to(&crossing.device_id).await;
         }
-        None
+    }
+
+    /// Finds out whether a motion of our own mouse takes the cursor off this
+    /// screen and onto a connected peer's.
+    async fn crossing_away(&self, captured: &CapturedInput) -> Option<Crossing> {
+        let (InputEvent::MouseMove { dx, dy }, Some(position)) =
+            (&captured.event, captured.mouse_position)
+        else {
+            return None;
+        };
+        let to = (position.x, position.y);
+        if self.stays_on_this_desktop(to) {
+            return None;
+        }
+        let from = (to.0.saturating_sub(*dx), to.1.saturating_sub(*dy));
+        let crossing = self.crossing_from_here(from, to).await?;
+        if !self.local_buttons_allow_crossing().await {
+            return None;
+        }
+        self.pushes_through_edge(crossing.overshoot)
+            .await
+            .then_some(crossing)
+    }
+
+    async fn local_buttons_allow_crossing(&self) -> bool {
+        let held = self.inner.routing.inner.lock().await.held_buttons.clone();
+        held.is_empty()
+            || (held.contains(&MouseButton::Left)
+                && (self.inner.shell_drop.is_file_drag_active()
+                    || self.carries_files_from_peer().await))
     }
 
     /// Broadcasts "the active mouse — and therefore the shared keyboard — is
@@ -674,6 +841,7 @@ impl AppRuntime {
                 boundary: ScreenPosition::Center,
                 destination_device_id: local_id.clone(),
                 keyboard_epoch,
+                entry: None,
             };
             if !self.try_send_to_peer(&peer_id, envelope).await {
                 tracing::debug!(peer = %peer_id, "failed to send keyboard destination claim");
@@ -722,22 +890,27 @@ impl AppRuntime {
     /// claims right after local typing (palm on the trackpad, jitter).
     pub(super) async fn local_mouse_shows_claim_intent(&self, event: &InputEvent) -> bool {
         let InputEvent::MouseMove { dx, dy } = event else {
-            return event.is_mouse();
+            return match self.tuning().await.keyboard_follow {
+                KeyboardFollow::Motion => event.is_mouse(),
+                KeyboardFollow::Click => matches!(event, InputEvent::MouseButtonDown { .. }),
+            };
         };
+        if self.tuning().await.keyboard_follow == KeyboardFollow::Click {
+            return false;
+        }
         let now = now_epoch_ms();
         let mut routing = self.inner.routing.inner.lock().await;
         let typing = now.saturating_sub(routing.last_local_key_ms) < CLAIM_TYPING_GUARD_MS;
         if typing || now.saturating_sub(routing.claim_motion.0) > CLAIM_MOTION_WINDOW_MS {
-            routing.claim_motion = (now, 0);
+            routing.claim_motion = (now, 0, 0);
         }
         if typing {
             return false;
         }
-        routing.claim_motion.1 = routing
-            .claim_motion
-            .1
-            .saturating_add(dx.unsigned_abs().saturating_add(dy.unsigned_abs()));
-        routing.claim_motion.1 >= CLAIM_MOTION_THRESHOLD_PX
+        let (_, x, y) = &mut routing.claim_motion;
+        *x = x.saturating_add(*dx);
+        *y = y.saturating_add(*dy);
+        x.unsigned_abs().saturating_add(y.unsigned_abs()) >= CLAIM_MOTION_THRESHOLD_PX
     }
 
     /// Starts a new keyboard destination decision owned by `owner` and
@@ -798,6 +971,7 @@ impl AppRuntime {
                 Some("typed_locally".to_string()),
             )
             .await;
+            self.settle_typed_release(&captured.event).await;
             return;
         }
 
@@ -861,6 +1035,20 @@ impl AppRuntime {
                 .lock()
                 .await
                 .insert(key);
+        }
+    }
+
+    /// The OS here already saw this key's release. A modifier carried along
+    /// to a peer still has to be released there.
+    async fn settle_typed_release(&self, event: &InputEvent) {
+        let (InputEvent::KeyUp { .. }, Some(key)) = (event, held_input_key(event)) else {
+            return;
+        };
+        let pipeline = &self.inner.input_pipeline;
+        pipeline.locally_reinjected_keys.lock().await.remove(&key);
+        let held_on_peer = pipeline.held_input_releases.lock().await.contains_key(&key);
+        if let (true, Some(peer_id)) = (held_on_peer, self.current_keyboard_target().await) {
+            self.send_input_event_to_peer(&peer_id, event.clone()).await;
         }
     }
 
@@ -935,7 +1123,7 @@ impl AppRuntime {
     /// coalesced later, while key/button events fail fast and release the
     /// target so no held state drifts. Returns false when the event was not
     /// queued (coalesced mouse motion counts as queued).
-    async fn encrypt_and_queue_input(
+    async fn queue_input(
         &self,
         client_id: &str,
         event: &InputEvent,
@@ -954,26 +1142,15 @@ impl AppRuntime {
             target_device_id: client_id.to_string(),
             event: event.clone(),
             sequence: *sequence,
-            timestamp: now_epoch_s(),
         };
-        let envelope = match self.encrypt_input_packet(client_id, &packet).await {
-            Ok(packet) => WsEnvelope::SecureInput { packet },
-            Err(err) => {
-                tracing::warn!(peer = %client_id, "failed to encrypt input packet: {err:#}");
-                return Err("encrypt_failed");
-            }
-        };
-        let sender = self
-            .inner
-            .peers
-            .active_connections
-            .read()
-            .await
-            .get(client_id)
-            .map(|(_, tx)| tx.clone());
-        let Some(sender) = sender else {
+        let envelope = WsEnvelope::Input { packet };
+        let Some(sender) = self.connection(client_id).await.map(|peer| peer.tx) else {
             return Err("peer is not connected");
         };
+        let backlog = sender.max_capacity() - sender.capacity();
+        if matches!(event, InputEvent::MouseMove { .. }) && backlog > MOUSE_BACKLOG_LIMIT {
+            return Ok(Err(mpsc::error::TrySendError::Full(envelope)));
+        }
         Ok(sender.try_send(envelope))
     }
 
@@ -982,7 +1159,7 @@ impl AppRuntime {
         client_id: &str,
         event: InputEvent,
     ) -> bool {
-        match self.encrypt_and_queue_input(client_id, &event).await {
+        match self.queue_input(client_id, &event).await {
             Ok(Ok(())) => {
                 self.record_input_debug("local_sent", Some(client_id), &event, None)
                     .await;
@@ -1035,10 +1212,6 @@ impl AppRuntime {
                 self.clear_input_target(client_id).await;
                 false
             }
-            Err("encrypt_failed") => {
-                self.clear_input_target(client_id).await;
-                false
-            }
             Err(reason) => {
                 self.record_input_debug(
                     "local_send_failed",
@@ -1065,25 +1238,9 @@ impl AppRuntime {
         .await;
     }
 
-    pub(super) async fn remember_input_sequence(
-        &self,
-        peer_id: &str,
-        sequence: u64,
-        timestamp: u64,
-    ) -> bool {
-        let now = now_epoch_s();
-        if timestamp.abs_diff(now) > 30 {
-            tracing::debug!(
-                peer = %peer_id,
-                sequence,
-                timestamp,
-                "dropped stale input packet"
-            );
-            return false;
-        }
-
+    pub(super) async fn remember_input_sequence(&self, peer_id: &str, sequence: u64) -> bool {
         // Sequences from a peer are strictly increasing over one connection,
-        // so replay protection only needs the per-peer high-water mark. The
+        // so the per-peer high-water mark is enough. The
         // entry is reset when the connection is re-registered.
         let mut guard = self.inner.input_pipeline.recent_input_packets.lock().await;
         match guard.entry(peer_id.to_string()) {
@@ -1224,15 +1381,7 @@ impl AppRuntime {
             return Some(event);
         };
 
-        let speed = f64::from(
-            self.inner
-                .peers
-                .persisted
-                .read()
-                .await
-                .config
-                .mouse_speed_percent,
-        ) / 100.0;
+        let speed = self.mouse_motion_factor(client_id).await;
         let now = now_epoch_ms();
         let needs_schedule = {
             let mut throttle = self.inner.input_pipeline.mouse_throttle.lock().await;
@@ -1360,10 +1509,7 @@ impl AppRuntime {
         for event in releases {
             // Releases run inside the fail-fast path of a full peer queue, so
             // they are best effort: never block on that same queue.
-            if !matches!(
-                self.encrypt_and_queue_input(peer_id, &event).await,
-                Ok(Ok(()))
-            ) {
+            if !matches!(self.queue_input(peer_id, &event).await, Ok(Ok(()))) {
                 tracing::debug!(peer = %peer_id, "failed to queue input release");
             }
         }
@@ -1376,13 +1522,17 @@ pub(super) fn is_emergency_return(captured: &CapturedInput) -> bool {
         && captured.modifiers.alt
 }
 
-pub(super) fn is_left_mouse_down(event: &InputEvent) -> bool {
+fn is_left_mouse_down(event: &InputEvent) -> bool {
     matches!(
         event,
         InputEvent::MouseButtonDown {
-            button: crate::types::MouseButton::Left
+            button: MouseButton::Left
         }
     )
+}
+
+fn is_escape_down(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::KeyDown { key, .. } if key == "Escape")
 }
 
 pub(super) fn is_left_mouse_up(event: &InputEvent) -> bool {

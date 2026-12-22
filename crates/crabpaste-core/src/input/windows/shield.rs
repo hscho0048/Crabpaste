@@ -7,13 +7,13 @@ use std::sync::atomic::Ordering;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, PostMessageW, RegisterClassW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, PostMessageW, RegisterClassW, SetCursor,
     SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA,
     MA_NOACTIVATEANDEAT, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
     WM_GESTURE, WM_GESTURENOTIFY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POINTERHWHEEL,
-    WM_POINTERWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_POINTERWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_UPDATE_SHIELD: u32 = WM_APP + 1;
@@ -129,6 +129,11 @@ unsafe extern "system" fn input_shield_wnd_proc(
     }
 
     match msg {
+        // The shared cursor is on another machine; show none here.
+        WM_SETCURSOR => {
+            SetCursor(std::ptr::null_mut());
+            1
+        }
         WM_MOUSEWHEEL | WM_POINTERWHEEL => {
             let delta_y = wheel_delta_from_wparam(wparam);
             send_shield_wheel(state, 0, delta_y);

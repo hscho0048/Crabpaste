@@ -1,35 +1,11 @@
-use crate::types::{InputEvent, InputPlatformDebug, InputShareMode, ShareSettings};
+use crate::types::{InputEvent, InputPlatformDebug, InputShareMode, MonitorInfo, ShareSettings};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MousePosition {
     pub x: i32,
     pub y: i32,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ScreenSize {
-    pub width: i32,
-    pub height: i32,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ScreenBounds {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-impl ScreenBounds {
-    pub fn right(self) -> i32 {
-        self.x + self.width.saturating_sub(1)
-    }
-
-    pub fn bottom(self) -> i32 {
-        self.y + self.height.saturating_sub(1)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -43,6 +19,7 @@ pub struct InputModifiers {
 #[derive(Debug, Clone)]
 pub struct CapturedInput {
     pub event: InputEvent,
+    /// For motion: where the cursor would go if the desktop had no edges.
     pub mouse_position: Option<MousePosition>,
     pub modifiers: InputModifiers,
     /// The hook kept this event from reaching the local OS. For keys it is
@@ -73,8 +50,8 @@ mod platform;
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{CapturedInput, InputEvent, MousePosition, ScreenBounds, ScreenSize};
-    use crate::types::InputPlatformDebug;
+    use super::{CapturedInput, InputEvent, MousePosition};
+    use crate::types::{InputPlatformDebug, MonitorInfo};
     use anyhow::Result;
     use tokio::sync::mpsc::UnboundedSender;
 
@@ -110,19 +87,6 @@ mod platform {
         Ok(())
     }
 
-    pub fn primary_screen_size() -> Option<ScreenSize> {
-        None
-    }
-
-    pub fn screen_bounds() -> Option<ScreenBounds> {
-        primary_screen_size().map(|size| ScreenBounds {
-            x: 0,
-            y: 0,
-            width: size.width,
-            height: size.height,
-        })
-    }
-
     pub fn current_mouse_position() -> Option<MousePosition> {
         None
     }
@@ -130,22 +94,48 @@ mod platform {
     pub fn set_mouse_position(_position: MousePosition) -> bool {
         false
     }
+
+    pub fn monitors() -> Vec<MonitorInfo> {
+        Vec::new()
+    }
+
+    pub fn cursor_confined() -> bool {
+        false
+    }
+
+    pub fn show_drag_badge(_text: Option<&str>) {}
+
+    pub fn prepare_process() {}
+
+    pub fn repair_silent_hooks() -> bool {
+        false
+    }
 }
 
 pub use platform::{
-    current_mouse_position, debug_snapshot, inject_event, is_default_input_desktop_active,
-    primary_screen_size, screen_bounds, set_input_blocking, set_mouse_position,
-    set_remote_control_enabled, start_capture, InputCaptureHandle,
+    current_mouse_position, cursor_confined, debug_snapshot, inject_event,
+    is_default_input_desktop_active, monitors, prepare_process, repair_silent_hooks,
+    set_input_blocking, set_mouse_position, set_remote_control_enabled, show_drag_badge,
+    start_capture, InputCaptureHandle,
 };
 
 pub trait InputBackend: Send + Sync {
     fn set_remote_control_enabled(&self, enabled: bool);
     fn set_input_blocking(&self, keyboard: bool, mouse: bool);
     fn inject_event(&self, event: &InputEvent) -> Result<()>;
-    fn screen_bounds(&self) -> Option<ScreenBounds>;
+    /// Physical displays of this machine.
+    fn monitors(&self) -> Vec<MonitorInfo>;
     fn current_mouse_position(&self) -> Option<MousePosition>;
     fn set_mouse_position(&self, position: MousePosition) -> bool;
     fn debug_snapshot(&self) -> InputPlatformDebug;
+
+    /// An app holds the cursor inside part of the desktop (games).
+    fn cursor_confined(&self) -> bool {
+        false
+    }
+
+    /// Shows or hides a small label that follows the cursor.
+    fn show_drag_badge(&self, _text: Option<&str>) {}
 }
 
 #[derive(Debug, Default)]
@@ -164,10 +154,6 @@ impl InputBackend for SystemInputBackend {
         platform::inject_event(event)
     }
 
-    fn screen_bounds(&self) -> Option<ScreenBounds> {
-        platform::screen_bounds()
-    }
-
     fn current_mouse_position(&self) -> Option<MousePosition> {
         platform::current_mouse_position()
     }
@@ -178,6 +164,18 @@ impl InputBackend for SystemInputBackend {
 
     fn debug_snapshot(&self) -> InputPlatformDebug {
         platform::debug_snapshot()
+    }
+
+    fn monitors(&self) -> Vec<MonitorInfo> {
+        platform::monitors()
+    }
+
+    fn cursor_confined(&self) -> bool {
+        platform::cursor_confined()
+    }
+
+    fn show_drag_badge(&self, text: Option<&str>) {
+        platform::show_drag_badge(text);
     }
 }
 

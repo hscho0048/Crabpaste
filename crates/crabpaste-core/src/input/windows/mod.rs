@@ -2,37 +2,51 @@ mod display;
 mod hooks;
 mod inject;
 mod keymap;
+mod motion;
+mod overlay;
+mod process;
 mod shield;
 
 use super::{CapturedInput, InputModifiers, MousePosition};
 use crate::types::{InputEvent, InputPlatformDebug};
 use anyhow::{anyhow, Result};
-use display::{
-    input_desktop_name, park_cursor_at, parked_blocked_pointer_position, screen_center_position,
-};
+use display::{input_desktop_name, screen_center_position};
 use hooks::HookGuard;
+use motion::{Motion, MotionTracker};
+use process::set_precise_timers;
 use shield::{create_input_shield_window, post_input_shield_update};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_HANGUL, VK_HANJA};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetLastInputInfo, LASTINPUTINFO, VK_HANGUL, VK_HANJA,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageTime, GetMessageW, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, MSG, PM_NOREMOVE, WM_QUIT,
+    TranslateMessage, MSG, PM_NOREMOVE, WM_APP, WM_QUIT,
 };
 
 pub use display::{
-    current_mouse_position, is_default_input_desktop_active, primary_screen_size, screen_bounds,
+    current_mouse_position, cursor_confined, is_default_input_desktop_active, monitors,
     set_mouse_position,
 };
 pub use inject::inject_event;
+pub use overlay::show_drag_badge;
+pub use process::prepare_process;
 
-const SUPPRESSED_MOUSE_MOVE_TOLERANCE_PX: i32 = 2;
+/// Thread message asking the capture thread to install its hooks again.
+const WM_APP_REINSTALL_HOOKS: u32 = WM_APP + 2;
+/// The user has been active this long without our hooks seeing anything.
+const HOOK_SILENCE_MS: u32 = 2_000;
+const HOOK_REINSTALL_INTERVAL_MS: u32 = 10_000;
 const WHEEL_DEDUP_WINDOW_MS: u32 = 80;
 /// `dwExtraInfo` stamped on every SendInput Crabpaste makes. Those events
 /// were already routed, so the hooks let them through even while blocking.
@@ -59,8 +73,13 @@ pub(super) struct CaptureState {
     input_shield_hwnd: AtomicPtr<c_void>,
     pub(super) input_shield_visible: AtomicBool,
     last_hook_wheel: Mutex<Option<WheelMarker>>,
-    last_mouse_position: Mutex<Option<MousePosition>>,
-    suppressed_mouse_move: Mutex<Option<MousePosition>>,
+    motion: Mutex<MotionTracker>,
+    /// Where the cursor was when it left for another machine; `Some` exactly
+    /// while the mouse is blocked here.
+    parked_from: Mutex<Option<MousePosition>>,
+    capture_thread_id: AtomicU32,
+    last_hook_tick: AtomicU32,
+    last_reinstall_tick: AtomicU32,
     key_latch: Mutex<[Option<bool>; 256]>,
 }
 
@@ -78,8 +97,11 @@ impl CaptureState {
             input_shield_hwnd: AtomicPtr::new(std::ptr::null_mut()),
             input_shield_visible: AtomicBool::new(false),
             last_hook_wheel: Mutex::new(None),
-            last_mouse_position: Mutex::new(None),
-            suppressed_mouse_move: Mutex::new(None),
+            motion: Mutex::new(MotionTracker::default()),
+            parked_from: Mutex::new(None),
+            capture_thread_id: AtomicU32::new(0),
+            last_hook_tick: AtomicU32::new(0),
+            last_reinstall_tick: AtomicU32::new(0),
             key_latch: Mutex::new([None; 256]),
         }
     }
@@ -140,47 +162,60 @@ impl CaptureState {
         self.block_mouse.load(Ordering::Acquire)
     }
 
-    pub(super) fn set_mouse_reference(&self, position: Option<MousePosition>) {
-        if let Ok(mut guard) = self.last_mouse_position.lock() {
-            *guard = position;
-        }
-    }
-
-    pub(super) fn mouse_reference(&self) -> Option<MousePosition> {
-        self.last_mouse_position
+    fn motion_to(&self, reported: MousePosition) -> Motion {
+        let cursor = current_mouse_position().unwrap_or(reported);
+        self.motion
             .lock()
-            .ok()
-            .and_then(|guard| *guard)
+            .unwrap_or_else(|err| err.into_inner())
+            .motion(reported, cursor, Instant::now())
     }
 
-    pub(super) fn park_mouse_reference_near_edge(&self) {
-        if let Some(position) = current_mouse_position()
-            .and_then(parked_blocked_pointer_position)
-            .or_else(screen_center_position)
-        {
-            self.set_mouse_reference(Some(position));
-            self.suppress_next_mouse_move_to(position);
-            park_cursor_at(position);
+    pub(super) fn note_cursor_jump(&self, from: Option<MousePosition>) {
+        if let Some(from) = from {
+            self.motion
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .note_jump(from, Instant::now());
         }
     }
 
-    pub(super) fn suppress_next_mouse_move_to(&self, position: MousePosition) {
-        if let Ok(mut guard) = self.suppressed_mouse_move.lock() {
-            *guard = Some(position);
+    pub(super) fn note_hook_alive(&self) {
+        self.last_hook_tick
+            .store(unsafe { GetTickCount() }, Ordering::Relaxed);
+    }
+
+    /// Hides the local cursor in the middle of the primary display while the
+    /// mouse drives another machine, away from hot corners and auto-hiding
+    /// taskbars, and puts it back afterwards.
+    fn park_or_restore_cursor(&self, blocked: bool) {
+        let mut parked_from = self
+            .parked_from
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if blocked == parked_from.is_some() {
+            return;
+        }
+        set_precise_timers(blocked);
+        if blocked {
+            let Some(center) = screen_center_position() else {
+                return;
+            };
+            *parked_from = Some(current_mouse_position().unwrap_or(center));
+            let _ = set_mouse_position(center);
+        } else if let Some(position) = parked_from.take() {
+            let _ = set_mouse_position(position);
         }
     }
 
-    pub(super) fn take_suppressed_mouse_move(&self, position: MousePosition) -> bool {
-        let Ok(mut guard) = self.suppressed_mouse_move.lock() else {
-            return false;
-        };
-        let Some(target) = *guard else {
-            return false;
-        };
-
-        *guard = None;
-        (position.x - target.x).abs() <= SUPPRESSED_MOUSE_MOVE_TOLERANCE_PX
-            && (position.y - target.y).abs() <= SUPPRESSED_MOUSE_MOVE_TOLERANCE_PX
+    fn forget_modifiers(&self) {
+        for modifier in [
+            &self.ctrl_down,
+            &self.alt_down,
+            &self.shift_down,
+            &self.win_down,
+        ] {
+            modifier.store(false, Ordering::Relaxed);
+        }
     }
 
     fn set_input_shield_window(&self, hwnd: Option<HWND>) {
@@ -262,7 +297,11 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
         .spawn(move || {
             let state = CAPTURE.get_or_init(CaptureState::new);
             state.capture_thread_running.store(true, Ordering::Relaxed);
-            let thread_id = unsafe { GetCurrentThreadId() };
+            let thread_id = unsafe {
+                // Every mouse event on this machine waits for the hook.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                GetCurrentThreadId()
+            };
 
             let shield_guard = match create_input_shield_window() {
                 Ok(guard) => {
@@ -276,8 +315,8 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                 }
             };
 
-            let keyboard_hook = HookGuard::install_keyboard();
-            let mouse_hook = HookGuard::install_mouse();
+            let mut keyboard_hook = HookGuard::install_keyboard();
+            let mut mouse_hook = HookGuard::install_mouse();
 
             if keyboard_hook.is_none() || mouse_hook.is_none() {
                 state.set_input_shield_window(None);
@@ -296,6 +335,8 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
             unsafe {
                 let _ = PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
             }
+            state.note_hook_alive();
+            state.capture_thread_id.store(thread_id, Ordering::Release);
             let _ = thread_id_tx.send(Ok(thread_id));
             loop {
                 if shutdown_rx.try_recv().is_ok() {
@@ -306,12 +347,24 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
                 if result <= 0 {
                     break;
                 }
+                if message.hwnd.is_null() && message.message == WM_APP_REINSTALL_HOOKS {
+                    drop(keyboard_hook.take());
+                    drop(mouse_hook.take());
+                    keyboard_hook = HookGuard::install_keyboard();
+                    mouse_hook = HookGuard::install_mouse();
+                    if keyboard_hook.is_none() || mouse_hook.is_none() {
+                        // Ending the thread makes the watchdog start over.
+                        break;
+                    }
+                    continue;
+                }
                 unsafe {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
             }
 
+            state.capture_thread_id.store(0, Ordering::Release);
             state.set_input_shield_window(None);
             state.input_shield_visible.store(false, Ordering::Relaxed);
             drop(keyboard_hook);
@@ -320,7 +373,7 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
             state.capture_thread_running.store(false, Ordering::Relaxed);
             state.block_keyboard.store(false, Ordering::Relaxed);
             state.block_mouse.store(false, Ordering::Release);
-            state.set_mouse_reference(None);
+            state.park_or_restore_cursor(false);
         })
         .map_err(|err| anyhow!("failed to spawn input capture thread: {err}"))?;
 
@@ -337,9 +390,12 @@ pub fn start_capture(tx: UnboundedSender<CapturedInput>) -> Result<InputCaptureH
 
 pub fn set_remote_control_enabled(enabled: bool) {
     if !enabled {
-        if let Ok(mut latch) = CAPTURE.get_or_init(CaptureState::new).key_latch.lock() {
+        let state = CAPTURE.get_or_init(CaptureState::new);
+        if let Ok(mut latch) = state.key_latch.lock() {
             *latch = [None; 256];
         }
+        // Releases that happened on a lock screen never reached the hooks.
+        state.forget_modifiers();
     }
     set_input_blocking(enabled, enabled);
 }
@@ -349,11 +405,32 @@ pub fn set_input_blocking(keyboard: bool, mouse: bool) {
     state.block_keyboard.store(keyboard, Ordering::Relaxed);
     state.block_mouse.store(mouse, Ordering::Release);
     state.update_input_shield();
-    if mouse {
-        state.park_mouse_reference_near_edge();
-    } else {
-        state.set_mouse_reference(None);
+    state.park_or_restore_cursor(mouse);
+}
+
+/// Windows silently removes a low-level hook that once answered too slowly.
+/// Call about once a second: when the user is active but the hooks are not
+/// being called, they are installed again.
+pub fn repair_silent_hooks() -> bool {
+    let state = CAPTURE.get_or_init(CaptureState::new);
+    let thread_id = state.capture_thread_id.load(Ordering::Acquire);
+    let mut last_input = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if thread_id == 0 || unsafe { GetLastInputInfo(&mut last_input) } == 0 {
+        return false;
     }
+    let now = unsafe { GetTickCount() };
+    let silence = last_input
+        .dwTime
+        .wrapping_sub(state.last_hook_tick.load(Ordering::Relaxed)) as i32;
+    let since_reinstall = now.wrapping_sub(state.last_reinstall_tick.load(Ordering::Relaxed));
+    if silence < HOOK_SILENCE_MS as i32 || since_reinstall < HOOK_REINSTALL_INTERVAL_MS {
+        return false;
+    }
+    state.last_reinstall_tick.store(now, Ordering::Relaxed);
+    unsafe { PostThreadMessageW(thread_id, WM_APP_REINSTALL_HOOKS, 0, 0) != 0 }
 }
 
 pub fn debug_snapshot() -> InputPlatformDebug {

@@ -1,6 +1,6 @@
 {
   "productName": "Crabpaste",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "identifier": "io.crabpaste.app",
   "build": {
     "frontendDist": "../src"
@@ -9,21 +9,26 @@
     "windows": [
       {
         "title": "Crabpaste",
-        "width": 1100,
-        "height": 700,
-        "minWidth": 900,
-        "minHeight": 600,
-        "resizable": true
+        "width": 1040,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 560,
+        "resizable": true,
+        "visible": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     },
     "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
-    "targets": ["msi"],
-    "icon": ["icons/icon.ico"]
+    "targets": [
+      "msi"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ]
   }
 }

@@ -1,4 +1,5 @@
-use super::{ScreenLayout, ShareSettings};
+use super::{MonitorInfo, ScreenLayout, ShareSettings};
+use crate::secure::PeerKey;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -33,6 +34,8 @@ pub struct DeviceCard {
     pub screen_layouts: Vec<ScreenLayout>,
     #[serde(default)]
     pub screen_layouts_updated_at_epoch_s: u64,
+    #[serde(default)]
+    pub monitors: Vec<MonitorInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,11 +45,15 @@ pub struct TrustedPeer {
     pub port: u16,
     pub supports_images: bool,
     pub host_hint: Option<String>,
-    pub outbound_token: String,
-    pub expected_inbound_token: String,
+    /// Missing on devices saved before encryption; they must pair again.
+    #[serde(default)]
+    pub key: Option<PeerKey>,
     pub paired_at_epoch_s: u64,
     #[serde(default)]
     pub share_settings: ShareSettings,
+    /// Last known displays, so the arrangement canvas also works offline.
+    #[serde(default)]
+    pub monitors: Vec<MonitorInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
